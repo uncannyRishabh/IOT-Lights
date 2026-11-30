@@ -278,14 +278,26 @@ fn oklab_to_rgb(l_ok: f32, a_ok: f32, b_ok: f32) -> (u8, u8, u8) {
 
 /// Generates the 21-character Tuya DP 27 `music_data` string.
 /// Format: `[mode 1 char: 0=jump, 1=gradient]` + `HHHH` (hue 0-360) + `SSSS` (sat 0-1000) +
-/// `VVVV` (val 0-1000) + `BBBB` (brightness 0-1000) + `TTTT` (temp 0-1000).
+/// `VVVV` (color value 0-1000) + `BBBB` (white brightness 0-1000) + `TTTT` (white temp 0-1000).
+///
+/// For chromatic colors (`color.s >= 0.08`), `BBBB` and `TTTT` are forced to `0` so the
+/// bulb's warm/cool white LEDs stay completely OFF and never wash out saturated RGB colors,
+/// while `VVVV` carries the scaled RGB brightness.
 pub fn format_music_data(color: BulbColor, brightness: u32, temp: u32, gradient: bool) -> String {
     let mode_char = if gradient { '1' } else { '0' };
     let h_val = color.h.round().clamp(0.0, 360.0) as u16;
     let s_val = (color.s * 1000.0).round().clamp(0.0, 1000.0) as u16;
-    let v_val = (color.v * 1000.0).round().clamp(0.0, 1000.0) as u16;
-    let b_val = brightness.clamp(10, 1000) as u16;
-    let t_val = temp.clamp(0, 1000) as u16;
+
+    // In Tuya Luminaire v2 DP 27 (`music_data`), `VVVV` is the HSV Value/Brightness (10..1000)
+    // of the RGB LEDs, while `BBBB` and `TTTT` drive the white CCT LEDs.
+    // For chromatic colors (`s >= 0.08`), keep `BBBB = 0` and `TTTT = 0` so white LEDs stay OFF
+    // (zero warm/pale washout), and drive `VVVV` with the full target brightness!
+    let (v_val, b_val, t_val) = if color.s >= 0.08 {
+        let rgb_bri = brightness.clamp(10, 1000) as u16;
+        (rgb_bri, 0u16, 0u16)
+    } else {
+        (0u16, brightness.clamp(10, 1000) as u16, temp.clamp(0, 1000) as u16)
+    };
 
     format!("{mode_char}{h_val:04x}{s_val:04x}{v_val:04x}{b_val:04x}{t_val:04x}")
 }
@@ -393,6 +405,7 @@ pub struct BulbDevice {
     bulb_type: BulbType,
     color_format: ColorFormat,
     is_on: Arc<AtomicBool>,
+    is_music_mode: Arc<AtomicBool>,
 }
 
 impl BulbDevice {
@@ -403,6 +416,7 @@ impl BulbDevice {
             bulb_type,
             color_format,
             is_on: Arc::new(AtomicBool::new(true)),
+            is_music_mode: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -424,6 +438,11 @@ impl BulbDevice {
     /// Whether the bulb power state is currently ON.
     pub fn is_power_on(&self) -> bool {
         self.is_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether the bulb is currently confirmed in music streaming mode.
+    pub fn is_music_mode(&self) -> bool {
+        self.is_music_mode.load(Ordering::Relaxed)
     }
 
     /// Wait for device connection to come up.
@@ -452,6 +471,7 @@ impl BulbDevice {
         let mut map = serde_json::Map::new();
         map.insert(dp_key.to_string(), Value::Bool(false));
         self.is_on.store(false, Ordering::Relaxed);
+        self.is_music_mode.store(false, Ordering::Relaxed);
         self.device.set_dps(Value::Object(map)).await
     }
 
@@ -472,6 +492,7 @@ impl BulbDevice {
         };
         let mut map = serde_json::Map::new();
         map.insert(dp_key.to_string(), Value::String(mode.as_str().to_string()));
+        self.is_music_mode.store(mode == BulbMode::Music, Ordering::Relaxed);
         self.device.set_dps(Value::Object(map)).await
     }
 
@@ -495,6 +516,7 @@ impl BulbDevice {
             }
         }
         self.is_on.store(true, Ordering::Relaxed);
+        self.is_music_mode.store(false, Ordering::Relaxed);
         self.device.set_dps(Value::Object(map)).await
     }
 
@@ -520,6 +542,7 @@ impl BulbDevice {
             }
         }
         self.is_on.store(true, Ordering::Relaxed);
+        self.is_music_mode.store(false, Ordering::Relaxed);
         self.device.set_dps(Value::Object(map)).await
     }
 
@@ -565,11 +588,13 @@ impl BulbDevice {
             }
         }
         self.is_on.store(true, Ordering::Relaxed);
+        self.is_music_mode.store(true, Ordering::Relaxed);
         self.device.set_dps(Value::Object(map)).await
     }
 
     /// Exit music synchronization mode and restore standard colour mode.
     pub async fn exit_music_mode(&self) -> TokioResult<()> {
+        self.is_music_mode.store(false, Ordering::Relaxed);
         self.set_mode(BulbMode::Colour).await
     }
 
@@ -648,6 +673,11 @@ mod tests {
         let color = BulbColor::from_hsv(120.0, 1.0, 1.0);
         let data = format_music_data(color, 1000, 500, false);
         assert_eq!(data.len(), 21);
-        assert_eq!(data, "0007803e803e803e801f4");
+        assert_eq!(data, "0007803e803e800000000");
+
+        let white = BulbColor::from_hsv(0.0, 0.0, 1.0);
+        let white_data = format_music_data(white, 1000, 500, false);
+        assert_eq!(white_data.len(), 21);
+        assert_eq!(white_data, "000000000000003e801f4");
     }
 }

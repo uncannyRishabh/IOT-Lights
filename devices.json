@@ -6,7 +6,8 @@
     "ip": "192.168.1.2",
     "version": "3.5",
     "bulb_type": "TypeB",
-    "mac": "38:2c:e5:86:83:7b"
+    "mac": "38:2c:e5:86:83:7b",
+    "sync_excluded": false
   },
   {
     "name": "Smart Bulb • GIGJ",
@@ -15,6 +16,7 @@
     "ip": "192.168.1.5",
     "version": "3.5",
     "bulb_type": "TypeB",
-    "mac": null
+    "mac": null,
+    "sync_excluded": true
   }
 ]

@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>IOT-Bulb Sync — 3D WebGL Spatial Lighting Simulator</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="./stage_3d_engine.js"></script>
+  <style>
+    :root {
+      --ground: #060709;
+      --surface-1: #0D0F14;
+      --surface-2: #141720;
+      --surface-trans: rgba(13, 15, 20, 0.85);
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --accent-gold: #F59E0B;
+      --accent-cyan: #00F0FF;
+      --accent-violet: #8B5CF6;
+      --text-pure: #F8FAFC;
+      --text-muted: #94A3B8;
+      --font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--ground);
+      color: var(--text-pure);
+      font-family: var(--font-stack);
+      user-select: none;
+    }
+
+    #stageContainer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+    }
+
+    /* Luxury Studio HUD Overlay */
+    .hud-header {
+      position: absolute;
+      top: 20px;
+      left: 24px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      pointer-events: auto;
+    }
+
+    .badge-rig {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: var(--accent-gold);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge-rig::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-gold);
+      box-shadow: 0 0 8px var(--accent-gold);
+    }
+
+    .title-rig {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-pure);
+    }
+
+    /* Top Right Performance Telemetry HUD */
+    .telemetry-card {
+      position: absolute;
+      top: 20px;
+      right: 24px;
+      z-index: 10;
+      background: var(--surface-trans);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 18px;
+      display: flex;
+      gap: 20px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      pointer-events: auto;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    }
+
+    .telemetry-item {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .telemetry-label {
+      font-size: 9px;
+      color: var(--text-muted);
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+    .telemetry-val {
+      font-weight: 700;
+      color: var(--accent-cyan);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Floating Controller Dock */
+    .dock-controls {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: var(--surface-trans);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 12px 18px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+      pointer-events: auto;
+    }
+
+    .dock-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-pure);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dock-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+    .dock-btn.active {
+      background: var(--accent-gold);
+      color: #060709;
+      font-weight: 700;
+      border-color: var(--accent-gold);
+      box-shadow: 0 0 14px rgba(245, 158, 11, 0.4);
+    }
+
+    .dock-divider {
+      width: 1px;
+      height: 24px;
+      background: var(--border-subtle);
+    }
+
+    /* Floating Fixture Inspector Card */
+    .fixture-inspector {
+      position: absolute;
+      left: 24px;
+      bottom: 24px;
+      z-index: 10;
+      background: var(--surface-trans);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 14px 18px;
+      min-width: 240px;
+      display: none;
+      pointer-events: auto;
+    }
+    .fixture-inspector.visible {
+      display: block;
+      animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .inspector-title {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .inspector-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+    }
+
+    /* Helper instruction badge */
+    .instruction-hint {
+      position: absolute;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 8;
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+      pointer-events: none;
+      background: rgba(6, 7, 9, 0.6);
+      padding: 4px 12px;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+  </style>
+</head>
+<body>
+  <!-- Spatial 3D Stage Container -->
+  <div id="stageContainer"></div>
+
+  <!-- Header Title -->
+  <div class="hud-header">
+    <div class="badge-rig">Spatial 3D Simulator</div>
+    <div class="title-rig">Three.js r128 Stage Rig &amp; Tuya Fixture Telemetry</div>
+  </div>
+
+  <!-- Performance Telemetry HUD -->
+  <div class="telemetry-card">
+    <div class="telemetry-item">
+      <span class="telemetry-label">FPS</span>
+      <span id="meterFps" class="telemetry-val">60</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Frame Time</span>
+      <span id="meterMs" class="telemetry-val">1.8 ms</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Fixtures</span>
+      <span id="meterFixtures" class="telemetry-val">3</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Draw Calls</span>
+      <span id="meterCalls" class="telemetry-val">18</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Stage Mode</span>
+      <span id="meterMode" class="telemetry-val" style="color: var(--accent-gold);">BeatSync</span>
+    </div>
+  </div>
+
+  <div class="instruction-hint">
+    ✦ Orbit: Drag Scene &bull; Zoom: Wheel &bull; Reposition Fixtures: Click &amp; Drag Bulbs in 3D Space
+  </div>
+
+  <!-- Floating Dock Controls -->
+  <div class="dock-controls">
+    <button class="dock-btn active" id="btnBeatSync" onclick="switchMode('BeatSync')">Beat Sync</button>
+    <button class="dock-btn" id="btnImax" onclick="switchMode('Imax')">IMAX Cinema</button>
+
+    <div class="dock-divider"></div>
+
+    <button class="dock-btn" onclick="triggerKick()">⚡ Kick Beat</button>
+    <button class="dock-btn" onclick="triggerStrobeBurst()">💥 Strobe Flash</button>
+
+    <div class="dock-divider"></div>
+
+    <button class="dock-btn" onclick="stage.setCameraPreset('perspective')">Hero 3/4</button>
+    <button class="dock-btn" onclick="stage.setCameraPreset('top')">Floorplan</button>
+    <button class="dock-btn" onclick="stage.setCameraPreset('front')">Front Stage</button>
+    <button class="dock-btn" onclick="stage.setCameraPreset('cinematic')">Cinematic</button>
+  </div>
+
+  <!-- Fixture Inspector -->
+  <div id="inspector" class="fixture-inspector">
+    <div class="inspector-title">
+      <span id="inspName">Wipro RGBCW</span>
+      <span id="inspPower" style="color: #10B981; font-size: 11px;">● ACTIVE</span>
+    </div>
+    <div class="inspector-meta" id="inspMeta">ID: d79466ba &bull; 192.168.1.2</div>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <div id="inspSwatch" style="width:20px; height:20px; border-radius:4px; background: #F59E0B; border: 1px solid rgba(255,255,255,0.2);"></div>
+      <span id="inspRgb" style="font-family: var(--font-mono); font-size:11px;">RGB(245, 158, 11)</span>
+    </div>
+  </div>
+
+  <script>
+    // Sample fleet loaded from bulbs.json configuration
+    const fleetBulbs = [
+      {
+        id: "d79466ba2de1ef6565hrzd",
+        name: "Wipro RGBCW 12.5W (Left)",
+        address: "192.168.1.2",
+        power: true,
+        sync_excluded: false,
+        x: -4.5,
+        z: -1.2
+      },
+      {
+        id: "d788ae729054b621degigj",
+        name: "Smart Bulb • Center Lead",
+        address: "192.168.1.5",
+        power: true,
+        sync_excluded: false,
+        x: 0.0,
+        z: 1.0
+      },
+      {
+        id: "d79466ba2de1ef6565right",
+        name: "Studio Spot • Right Fill",
+        address: "192.168.1.8",
+        power: true,
+        sync_excluded: false,
+        x: 4.5,
+        z: -1.2
+      }
+    ];
+
+    // Initialize 3D Engine
+    const stage = new Stage3DEngine({
+      container: document.getElementById('stageContainer'),
+      maxParticles: 1200,
+      onSelectBulb: (bulb) => {
+        const insp = document.getElementById('inspector');
+        if (!bulb) {
+          insp.classList.remove('visible');
+          return;
+        }
+        document.getElementById('inspName').innerText = bulb.name || bulb.id;
+        document.getElementById('inspMeta').innerText = `ID: ${bulb.id.substring(0,8)}... • ${bulb.address}`;
+        document.getElementById('inspPower').innerText = bulb.power !== false ? '● ONLINE' : '○ OFF';
+        insp.classList.add('visible');
+      },
+      onBulbMove: (bulbId, coords) => {
+        console.log(`Bulb ${bulbId} moved to:`, coords);
+      }
+    });
+
+    stage.setBulbs(fleetBulbs);
+
+    // Dynamic Live Simulation Loop (Simulating WebSocket Telemetry)
+    let simHue = 0.08;
+    let simMode = 'BeatSync';
+
+    function runTelemetrySimulation() {
+      simHue = (simHue + 0.0012) % 1.0;
+      // Convert HSV to RGB
+      const [r, g, b] = hsvToRgb(simHue, 0.95, 1.0);
+
+      stage.updateTelemetry({
+        active_rgb: [r, g, b],
+        active_brightness: 880,
+        bass_intensity: 0.15 + Math.sin(Date.now() * 0.003) * 0.1,
+        snare_intensity: 0.1,
+        overall_energy: 0.45 + Math.cos(Date.now() * 0.002) * 0.2,
+        engine_mode: simMode
+      });
+
+      // Update HUD telemetry meters
+      const m = stage.getMetrics();
+      document.getElementById('meterFps').innerText = m.fps;
+      document.getElementById('meterMs').innerText = m.frameTimeMs.toFixed(1) + ' ms';
+      document.getElementById('meterFixtures').innerText = m.activeFixtures;
+      document.getElementById('meterCalls').innerText = m.drawCalls;
+      document.getElementById('meterMode').innerText = m.mode;
+
+      // Update Inspector Swatch if open
+      const swatch = document.getElementById('inspSwatch');
+      if (swatch) swatch.style.background = `rgb(${r},${g},${b})`;
+      const rgbLabel = document.getElementById('inspRgb');
+      if (rgbLabel) rgbLabel.innerText = `RGB(${r}, ${g}, ${b})`;
+
+      requestAnimationFrame(runTelemetrySimulation);
+    }
+    requestAnimationFrame(runTelemetrySimulation);
+
+    // Interactive Trigger Functions
+    window.switchMode = (mode) => {
+      simMode = mode;
+      stage.setMode(mode);
+      document.getElementById('btnBeatSync').classList.toggle('active', mode === 'BeatSync');
+      document.getElementById('btnImax').classList.toggle('active', mode === 'Imax');
+    };
+
+    window.triggerKick = () => {
+      stage.updateTelemetry({ is_kick: true });
+    };
+
+    window.triggerStrobeBurst = () => {
+      stage.triggerStrobe(1.0, 140);
+    };
+
+    function hsvToRgb(h, s, v) {
+      let r, g, b;
+      let i = Math.floor(h * 6);
+      let f = h * 6 - i;
+      let p = v * (1 - s);
+      let q = v * (1 - f * s);
+      let t = v * (1 - (1 - f) * s);
+      switch (i % 6) {
+        case 0: r = v, g = t, b = p; break;
+        case 1: r = q, g = v, b = p; break;
+        case 2: r = p, g = v, b = t; break;
+        case 3: r = p, g = q, b = v; break;
+        case 4: r = t, g = p, b = v; break;
+        case 5: r = v, g = p, b = q; break;
+      }
+      return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+    }
+  </script>
+</body>
+</html>

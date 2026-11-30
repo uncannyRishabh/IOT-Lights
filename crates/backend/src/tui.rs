@@ -511,6 +511,7 @@ async fn handle_pairing_input(pairing: &mut PairingState, code: KeyCode, state: 
                         bulb_type: Some(BulbType::TypeB),
                         color_format: Some(ColorFormat::Hex12),
                         mac: target.mac.clone(),
+                        sync_excluded: None,
                     };
 
                     match state.fleet.add_bulb(bulb_cfg).await {

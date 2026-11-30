@@ -21,6 +21,8 @@ pub struct BulbConfig {
     pub bulb_type: Option<BulbType>,
     pub color_format: Option<ColorFormat>,
     pub mac: Option<String>,
+    #[serde(default)]
+    pub sync_excluded: Option<bool>,
 }
 
 /// Information about a bulb in the fleet.
@@ -107,6 +109,9 @@ impl BulbFleet {
         self.bulb_types.write().await.insert(cfg.id.clone(), btype);
         self.bulb_names.write().await.insert(cfg.id.clone(), cfg.name);
         self.bulb_macs.write().await.insert(cfg.id.clone(), cfg.mac);
+        if let Some(excluded) = cfg.sync_excluded {
+            self.sync_excluded.write().await.insert(cfg.id.clone(), excluded);
+        }
 
         Ok(bulb)
     }
@@ -203,7 +208,9 @@ impl BulbFleet {
         list
     }
 
-    /// Broadcast a real-time music sync frame concurrently across all connected, non-excluded bulbs in the fleet.
+    /// Broadcast a real-time music/screen sync frame concurrently across all connected, non-excluded bulbs in the fleet.
+    /// Excluded bulbs (`sync_excluded == true`) are completely bypassed.
+    /// Each bulb is evaluated and synced individually based on its exclusion status.
     pub async fn broadcast_music_frame(
         &self,
         color: BulbColor,
@@ -211,29 +218,106 @@ impl BulbFleet {
         temp: u32,
         gradient: bool,
     ) {
-        let (bulbs, excluded_set): (Vec<(String, Arc<BulbDevice>)>, HashMap<String, bool>) = {
-            let guard = self.bulbs.read().await;
-            let excluded = self.sync_excluded.read().await;
-            (
-                guard.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect(),
-                excluded.clone(),
-            )
-        };
-
-        let futures = bulbs.into_iter().filter_map(|(id, bulb)| {
-            if excluded_set.get(&id).copied().unwrap_or(false) {
-                None
-            } else {
-                let color = color;
+        let bulbs = self.list_bulbs().await;
+        let futures = bulbs.into_iter().filter_map(|b| {
+            if !b.sync_excluded {
+                let this = self.clone();
                 Some(async move {
-                    if bulb.is_connected() {
-                        let _ = bulb.stream_music_frame(color, brightness, temp, gradient).await;
-                    }
+                    this.sync_bulb_music_frame(&b.id, color, brightness, temp, gradient).await;
                 })
+            } else {
+                None
             }
         });
-
         futures::future::join_all(futures).await;
+    }
+
+    /// Broadcast a real-time IMAX screen sync frame concurrently across all connected, non-excluded bulbs in the fleet.
+    /// Excluded bulbs (`sync_excluded == true`) are completely bypassed and receive zero frames or power updates.
+    /// Each bulb is evaluated and synced individually based on its exclusion status.
+    pub async fn broadcast_imax_frame(
+        &self,
+        color: BulbColor,
+        brightness: u32,
+        temp: u32,
+        is_cut: bool,
+    ) {
+        let bulbs = self.list_bulbs().await;
+        let futures = bulbs.into_iter().filter_map(|b| {
+            if !b.sync_excluded {
+                let this = self.clone();
+                Some(async move {
+                    this.sync_bulb_imax_frame(&b.id, color, brightness, temp, is_cut).await;
+                })
+            } else {
+                None
+            }
+        });
+        futures::future::join_all(futures).await;
+    }
+
+    /// Stream an IMAX screen sync frame to an individual bulb by ID based on its exclusion flag.
+    /// If the bulb is excluded from sync (`sync_excluded == true`) or not connected,
+    /// returns false without sending any packets or altering power state.
+    pub async fn sync_bulb_imax_frame(
+        &self,
+        id: &str,
+        color: BulbColor,
+        brightness: u32,
+        temp: u32,
+        is_cut: bool,
+    ) -> bool {
+        if self.is_sync_excluded(id).await {
+            return false;
+        }
+        if let Some(bulb) = self.get_bulb(id).await {
+            if bulb.is_connected() {
+                if brightness == 0 {
+                    if bulb.is_power_on() {
+                        let _ = bulb.turn_off().await;
+                    }
+                } else {
+                    if !bulb.is_power_on() || !bulb.is_music_mode() {
+                        let _ = bulb.enter_music_mode().await;
+                    }
+                    let _ = bulb.stream_music_frame(color, brightness, temp, !is_cut).await;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stream a music sync frame to an individual bulb by ID based on its exclusion flag.
+    /// If the bulb is excluded from sync (`sync_excluded == true`) or not connected,
+    /// returns false without sending any packets or altering power state.
+    pub async fn sync_bulb_music_frame(
+        &self,
+        id: &str,
+        color: BulbColor,
+        brightness: u32,
+        temp: u32,
+        gradient: bool,
+    ) -> bool {
+        if self.is_sync_excluded(id).await {
+            return false;
+        }
+        if let Some(bulb) = self.get_bulb(id).await {
+            if bulb.is_connected() {
+                if brightness == 0 {
+                    if bulb.is_power_on() {
+                        let _ = bulb.turn_off().await;
+                    }
+                } else {
+                    if !bulb.is_power_on() || !bulb.is_music_mode() {
+                        let _ = bulb.enter_music_mode().await;
+                    }
+                    let _ = bulb.stream_music_frame(color, brightness, temp, gradient).await;
+                }
+                return true;
+            }
+        }
+        false
     }
 
     /// Set all bulbs to a specific color.
@@ -330,18 +414,26 @@ impl BulbFleet {
         futures::future::join_all(futures).await;
     }
 
-    /// Restore all bulbs in the fleet from music synchronization mode.
+    /// Restore all bulbs in the fleet from music synchronization mode (excluding bulbs marked sync_excluded).
     pub async fn broadcast_exit_music_mode(&self) {
-        let bulbs: Vec<Arc<BulbDevice>> = {
+        let (bulbs, excluded_set): (Vec<(String, Arc<BulbDevice>)>, HashMap<String, bool>) = {
             let guard = self.bulbs.read().await;
-            guard.values().cloned().collect()
+            let excluded = self.sync_excluded.read().await;
+            (
+                guard.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect(),
+                excluded.clone(),
+            )
         };
 
-        let futures = bulbs.into_iter().map(|bulb| {
-            async move {
-                if bulb.is_connected() {
-                    let _ = bulb.exit_music_mode().await;
-                }
+        let futures = bulbs.into_iter().filter_map(|(id, bulb)| {
+            if excluded_set.get(&id).copied().unwrap_or(false) {
+                None
+            } else {
+                Some(async move {
+                    if bulb.is_connected() {
+                        let _ = bulb.exit_music_mode().await;
+                    }
+                })
             }
         });
 
@@ -368,5 +460,22 @@ mod tests {
         let toggled_again = fleet.toggle_sync_excluded("bulb_1").await;
         assert!(toggled_again);
         assert!(fleet.is_sync_excluded("bulb_1").await);
+
+        // Excluded bulb should be bypassed in sync_bulb_imax_frame and sync_bulb_music_frame
+        let color = BulbColor::from_hsv(180.0, 1.0, 1.0);
+        let res = fleet.sync_bulb_imax_frame("bulb_1", color, 500, 500, false).await;
+        assert!(!res, "Excluded bulb must return false and bypass sync frame");
+        let res_music = fleet.sync_bulb_music_frame("bulb_1", color, 500, 500, false).await;
+        assert!(!res_music, "Excluded bulb must return false and bypass music sync frame");
+
+        // Non-existent bulb should return false
+        let res_nonexistent = fleet.sync_bulb_imax_frame("non_existent", color, 500, 500, false).await;
+        assert!(!res_nonexistent);
+
+        // Broadcast frames bypass excluded bulbs without panics
+        fleet.broadcast_imax_frame(color, 600, 500, false).await;
+        fleet.broadcast_music_frame(color, 600, 500, true).await;
+        fleet.broadcast_enter_music_mode().await;
+        fleet.broadcast_exit_music_mode().await;
     }
 }

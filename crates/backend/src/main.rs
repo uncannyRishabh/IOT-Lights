@@ -82,9 +82,9 @@ enum Commands {
         #[arg(long, default_value = "3.5")]
         version: String,
     },
-    /// High-performance CLI screen sync (IMAX Mode with multi-display prompt & prominent color engine)
+    /// High-performance CLI screen sync (IMAX Mode with multi-display prompt & 24 FPS 2-frame stride prominent color scheme engine)
     Imax {
-        #[arg(long, default_value = "20")]
+        #[arg(long, default_value = "24")]
         fps: u32,
         /// Display index (if omitted and multiple displays are detected, prompts interactively)
         #[arg(long)]
@@ -93,7 +93,10 @@ enum Commands {
         smoothing: f32,
         #[arg(long, default_value = "1.35")]
         saturation_boost: f32,
-        #[arg(long, default_value = "25")]
+        /// 4-step Color Depth (1 = Light, 2 = Balanced, 3 = Deep, 4 = Ultra-Deep)
+        #[arg(long, default_value = "3")]
+        color_depth: u8,
+        #[arg(long, default_value = "15")]
         min_brightness: u32,
         #[arg(long, default_value = "1000")]
         max_brightness: u32,
@@ -159,7 +162,7 @@ fn default_sensitivity() -> f32 {
 }
 
 fn default_imax_fps() -> u32 {
-    20
+    24
 }
 
 fn default_imax_smoothing() -> f32 {
@@ -168,6 +171,10 @@ fn default_imax_smoothing() -> f32 {
 
 fn default_imax_saturation() -> f32 {
     1.35
+}
+
+fn default_imax_color_depth() -> u8 {
+    3
 }
 
 /// Active engine mode (`BeatSync` vs `Imax`).
@@ -213,6 +220,8 @@ pub struct SyncSettings {
     pub imax_smoothing: f32,
     #[serde(default = "default_imax_saturation")]
     pub imax_saturation_boost: f32,
+    #[serde(default = "default_imax_color_depth")]
+    pub imax_color_depth: u8,
     #[serde(default)]
     pub imax_color_mode: ImaxColorMode,
 }
@@ -238,6 +247,7 @@ impl Default for SyncSettings {
             imax_fps: default_imax_fps(),
             imax_smoothing: default_imax_smoothing(),
             imax_saturation_boost: default_imax_saturation(),
+            imax_color_depth: default_imax_color_depth(),
             imax_color_mode: ImaxColorMode::Prominent,
         }
     }
@@ -289,6 +299,8 @@ pub struct ImaxCliRuntimeState {
     pub fps: u32,
     pub smoothing: f32,
     pub saturation_boost: f32,
+    #[serde(default = "default_imax_color_depth")]
+    pub color_depth: u8,
     pub color_mode: ImaxColorMode,
     pub active_rgb: (u8, u8, u8),
     pub active_brightness: u32,
@@ -418,6 +430,7 @@ async fn main() -> anyhow::Result<()> {
             display,
             smoothing,
             saturation_boost,
+            color_depth,
             min_brightness,
             max_brightness,
             color_mode,
@@ -435,6 +448,7 @@ async fn main() -> anyhow::Result<()> {
                     display,
                     smoothing,
                     saturation_boost,
+                    color_depth,
                     min_brightness,
                     max_brightness,
                     color_mode,
@@ -581,6 +595,7 @@ async fn run_cli_sync(
             bulb_type: Some(BulbType::TypeB),
             color_format: Some(ColorFormat::Hex12),
             mac: None,
+            sync_excluded: None,
         })
         .await?;
 
@@ -637,11 +652,13 @@ async fn run_cli_sync(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_cli_imax(
     fps: u32,
     display_arg: Option<u32>,
     smoothing: f32,
     saturation_boost: f32,
+    color_depth: u8,
     min_brightness: u32,
     max_brightness: u32,
     color_mode_str: String,
@@ -695,6 +712,7 @@ async fn run_cli_imax(
 
     let fleet = BulbFleet::new(8);
     let mut bulbs_count = 0;
+    let config_path = resolve_fleet_config_path();
 
     if let (Some(id), Some(key), Some(ip)) = (cli_id, cli_key, cli_ip) {
         println!("Connecting single target bulb {} ({})...", id, ip);
@@ -709,18 +727,22 @@ async fn run_cli_imax(
                 bulb_type: Some(BulbType::TypeB),
                 color_format: Some(ColorFormat::Hex12),
                 mac: None,
+                sync_excluded: None,
             })
             .await?;
         bulbs_count += 1;
     } else {
-        let config_path = resolve_fleet_config_path();
         println!("Loading fleet from {}...", config_path.display());
         let saved = load_devices_json(&config_path);
         for rec in saved {
+            let id = rec.id.clone();
+            let sync_excluded = rec.sync_excluded;
+            let status_note = if sync_excluded { " (⏸ Excluded from Sync)" } else { "" };
             println!(
-                "  -> Adding bulb: {} ({})",
+                "  -> Adding bulb: {} ({}){}",
                 rec.name.as_deref().unwrap_or("Smart Bulb"),
-                rec.ip
+                rec.ip,
+                status_note
             );
             let _ = fleet
                 .add_bulb(BulbConfig {
@@ -733,8 +755,12 @@ async fn run_cli_imax(
                     bulb_type: rec.bulb_type,
                     color_format: Some(ColorFormat::Hex12),
                     mac: rec.mac,
+                    sync_excluded: Some(sync_excluded),
                 })
                 .await;
+            if sync_excluded {
+                fleet.set_sync_excluded(&id, true).await;
+            }
             bulbs_count += 1;
         }
     }
@@ -754,6 +780,7 @@ async fn run_cli_imax(
         display_index: selected_display,
         smoothing,
         saturation_boost,
+        color_depth: color_depth.clamp(1, 4),
         min_brightness,
         max_brightness,
         color_mode,
@@ -763,14 +790,35 @@ async fn run_cli_imax(
     let runtime_path = Path::new(".imax_runtime.json");
     let settings_path = Path::new("settings.json");
 
+    let mut sync_check_counter: u32 = 0;
     loop {
         let loop_start = std::time::Instant::now();
+
+        // Periodically re-sync exclusion flags and settings from disk if updated by Web UI / TUI
+        sync_check_counter = sync_check_counter.wrapping_add(1);
+        if sync_check_counter % 10 == 0 {
+            let current_devices = load_devices_json(&config_path);
+            for d in current_devices {
+                let current = fleet.is_sync_excluded(&d.id).await;
+                if current != d.sync_excluded {
+                    fleet.set_sync_excluded(&d.id, d.sync_excluded).await;
+                    if !d.sync_excluded {
+                        if let Some(b) = fleet.get_bulb(&d.id).await {
+                            if b.is_connected() {
+                                let _ = b.enter_music_mode().await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Check if user modified IMAX settings from Web UI while CLI is running
         if let Ok(s_str) = std::fs::read_to_string(settings_path) {
             if let Ok(s) = serde_json::from_str::<SyncSettings>(&s_str) {
                 engine.cfg.smoothing = s.imax_smoothing;
                 engine.cfg.saturation_boost = s.imax_saturation_boost;
+                engine.cfg.color_depth = s.imax_color_depth.clamp(1, 4);
                 engine.cfg.color_mode = s.imax_color_mode;
                 engine.cfg.max_brightness = (s.master_brightness * 1000.0).round().clamp(25.0, 1000.0) as u32;
                 engine.cfg.min_brightness = match s.ambience_mode {
@@ -787,38 +835,52 @@ async fn run_cli_imax(
         if let Some((color, brightness, is_cut)) =
             beat_sync::imax::macos_capture::capture_screen_frame(current_display, &mut engine)
         {
-            let (r, g, b) = color.to_rgb();
-            let tag = if is_cut { "[IMAX CUT ]" } else { "[IMAX SYNC]" };
-            print!(
-                "\r\x1b[K{tag} Display #{} | RGB: ({:>3}, {:>3}, {:>3}) | Brightness: {:>4} | Hue: {:>5.1}°",
-                current_display, r, g, b, brightness, color.h
-            );
-            let _ = io::stdout().flush();
+            // Emit & broadcast on every 2nd frame (when frame_parity wraps to 0 after 2-frame scheme evaluation)
+            if engine.frame_parity == 0 {
+                let (r, g, b) = color.to_rgb();
+                let tag = if is_cut { "[IMAX CUT ]" } else { "[IMAX 2FRM]" };
+                print!(
+                    "\r\x1b[K{tag} Display #{} | Scheme RGB: ({:>3}, {:>3}, {:>3}) | Bri: {:>4} | Hue: {:>5.1}°",
+                    current_display, r, g, b, brightness, color.h
+                );
+                let _ = io::stdout().flush();
 
-            // Broadcast with instant jump (!is_cut -> gradient=false on cuts for minimal transition time!)
-            fleet
-                .broadcast_music_frame(color, brightness, 500, !is_cut)
-                .await;
+                // Stream frame to non-excluded bulbs individually based on flags
+                let bulbs = fleet.list_bulbs().await;
+                let sync_futures = bulbs.into_iter().filter_map(|b| {
+                    if !b.sync_excluded {
+                        let f = fleet.clone();
+                        Some(async move {
+                            f.sync_bulb_imax_frame(&b.id, color, brightness, 500, is_cut)
+                                .await;
+                        })
+                    } else {
+                        None
+                    }
+                });
+                futures::future::join_all(sync_futures).await;
 
-            // Publish live CLI state for Web UI detection
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let rt = ImaxCliRuntimeState {
-                active: true,
-                pid: std::process::id(),
-                timestamp_ms: now_ms,
-                display: current_display,
-                fps: engine.cfg.target_fps,
-                smoothing: engine.cfg.smoothing,
-                saturation_boost: engine.cfg.saturation_boost,
-                color_mode: engine.cfg.color_mode,
-                active_rgb: (r, g, b),
-                active_brightness: brightness,
-            };
-            if let Ok(json) = serde_json::to_string(&rt) {
-                let _ = std::fs::write(runtime_path, json);
+                // Publish live CLI state for Web UI detection
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let rt = ImaxCliRuntimeState {
+                    active: true,
+                    pid: std::process::id(),
+                    timestamp_ms: now_ms,
+                    display: current_display,
+                    fps: engine.cfg.target_fps,
+                    smoothing: engine.cfg.smoothing,
+                    saturation_boost: engine.cfg.saturation_boost,
+                    color_depth: engine.cfg.color_depth,
+                    color_mode: engine.cfg.color_mode,
+                    active_rgb: (r, g, b),
+                    active_brightness: brightness,
+                };
+                if let Ok(json) = serde_json::to_string(&rt) {
+                    let _ = std::fs::write(runtime_path, json);
+                }
             }
         }
 
@@ -916,6 +978,7 @@ async fn setup_app_state(port: u16) -> anyhow::Result<(AppState, tokio::net::Tcp
                 bulb_type: rec.bulb_type,
                 color_format: Some(ColorFormat::Hex12),
                 mac: rec.mac,
+                sync_excluded: Some(sync_excluded),
             };
             if let Err(e) = state.fleet.add_bulb(bulb_cfg).await {
                 log::warn!("Auto-hydrate bulb connect issue: {e}");
@@ -1118,6 +1181,7 @@ async fn beat_sync_background_worker(state: AppState) {
             imax_engine.cfg.target_fps = settings.imax_fps.clamp(8, 30);
             imax_engine.cfg.smoothing = settings.imax_smoothing;
             imax_engine.cfg.saturation_boost = settings.imax_saturation_boost;
+            imax_engine.cfg.color_depth = settings.imax_color_depth.clamp(1, 4);
             imax_engine.cfg.color_mode = settings.imax_color_mode;
             imax_engine.cfg.max_brightness = (settings.master_brightness * 1000.0)
                 .round()
@@ -1136,35 +1200,49 @@ async fn beat_sync_background_worker(state: AppState) {
                     &mut imax_engine,
                 )
             {
-                let (r, g, b) = color.to_rgb();
-                let telemetry = WsTelemetry {
-                    engine_mode: ActiveEngineMode::Imax,
-                    imax_cli_active: false,
-                    is_kick: is_cut,
-                    is_snare: false,
-                    is_vocal_onset: false,
-                    has_instruments: true,
-                    instrument_score: 1.0,
-                    active_gradual: !is_cut,
-                    current_db: -18.0,
-                    gate_open: true,
-                    bass_intensity: if is_cut { 0.85 } else { 0.25 },
-                    snare_intensity: 0.0,
-                    instrument_intensity: (brightness as f32 / 1000.0).clamp(0.0, 1.0),
-                    vocal_intensity: 0.0,
-                    overall_energy: (brightness as f32 / 1000.0).clamp(0.0, 1.0),
-                    active_hue: color.h,
-                    active_brightness: brightness,
-                    active_rgb: (r, g, b),
-                    agc_gain: 1.0,
-                    effective_color_frequency: 0.70,
-                    effective_color_interval_ms: 160,
-                };
-                let _ = state.ws_tx.send(telemetry);
-                state
-                    .fleet
-                    .broadcast_music_frame(color, brightness, 500, !is_cut)
-                    .await;
+                // Dispatch telemetry & bulb update on every 2nd frame (2-frame stride evaluation)
+                if imax_engine.frame_parity == 0 {
+                    let (r, g, b) = color.to_rgb();
+                    let telemetry = WsTelemetry {
+                        engine_mode: ActiveEngineMode::Imax,
+                        imax_cli_active: false,
+                        is_kick: is_cut,
+                        is_snare: false,
+                        is_vocal_onset: false,
+                        has_instruments: true,
+                        instrument_score: 1.0,
+                        active_gradual: !is_cut,
+                        current_db: -18.0,
+                        gate_open: true,
+                        bass_intensity: if is_cut { 0.85 } else { 0.25 },
+                        snare_intensity: 0.0,
+                        instrument_intensity: (brightness as f32 / 1000.0).clamp(0.0, 1.0),
+                        vocal_intensity: 0.0,
+                        overall_energy: (brightness as f32 / 1000.0).clamp(0.0, 1.0),
+                        active_hue: color.h,
+                        active_brightness: brightness,
+                        active_rgb: (r, g, b),
+                        agc_gain: 1.0,
+                        effective_color_frequency: 0.70,
+                        effective_color_interval_ms: 83,
+                    };
+                    let _ = state.ws_tx.send(telemetry);
+                    // Broadcast IMAX frame across non-excluded bulbs individually based on flags
+                    let bulbs = state.fleet.list_bulbs().await;
+                    let sync_futures = bulbs.into_iter().filter_map(|b| {
+                        if !b.sync_excluded {
+                            let fleet = state.fleet.clone();
+                            Some(async move {
+                                fleet
+                                    .sync_bulb_imax_frame(&b.id, color, brightness, 500, is_cut)
+                                    .await;
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    futures::future::join_all(sync_futures).await;
+                }
             }
             continue;
         }
@@ -1333,7 +1411,7 @@ async fn add_bulb(
     match state.fleet.add_bulb(bulb_cfg_with_name).await {
         Ok(bulb) => {
             let mut records = load_devices_json(&state.devices_path);
-            if let Some(existing) = records.iter_mut().find(|r| r.id == id) {
+            let sync_excluded = if let Some(existing) = records.iter_mut().find(|r| r.id == id) {
                 existing.key = key;
                 existing.ip = addr.clone();
                 existing.version = ver;
@@ -1344,7 +1422,12 @@ async fn add_bulb(
                 if mac.is_some() {
                     existing.mac = mac.clone();
                 }
+                if let Some(ex) = cfg.sync_excluded {
+                    existing.sync_excluded = ex;
+                }
+                existing.sync_excluded
             } else {
+                let initial_excluded = cfg.sync_excluded.unwrap_or(false);
                 records.push(SavedDeviceRecord {
                     name: name.clone(),
                     id: id.clone(),
@@ -1353,8 +1436,12 @@ async fn add_bulb(
                     version: ver,
                     bulb_type: Some(btype),
                     mac: mac.clone(),
-                    sync_excluded: false,
+                    sync_excluded: initial_excluded,
                 });
+                initial_excluded
+            };
+            if sync_excluded {
+                state.fleet.set_sync_excluded(&id, true).await;
             }
             let _ = save_devices_json(&state.devices_path, &records);
 
@@ -1366,7 +1453,7 @@ async fn add_bulb(
                 power: bulb.is_power_on(),
                 bulb_type: btype,
                 mac,
-                sync_excluded: false,
+                sync_excluded,
             }))
         }
         Err(e) => Err((axum::http::StatusCode::BAD_REQUEST, e.to_string())),
@@ -1453,6 +1540,14 @@ async fn set_bulb_sync(
         None => state.fleet.toggle_sync_excluded(&id).await,
     };
 
+    if !excluded && state.sync_running.load(Ordering::Relaxed) {
+        if let Some(bulb) = state.fleet.get_bulb(&id).await {
+            if bulb.is_connected() {
+                let _ = bulb.enter_music_mode().await;
+            }
+        }
+    }
+
     let mut records = load_devices_json(&state.devices_path);
     if let Some(rec) = records.iter_mut().find(|r| r.id == id) {
         rec.sync_excluded = excluded;
@@ -1464,6 +1559,14 @@ async fn set_bulb_sync(
         if let Some(rec) = b_records.iter_mut().find(|r| r.id == id) {
             rec.sync_excluded = excluded;
             let _ = save_devices_json(bulbs_path, &b_records);
+        }
+    }
+    let devices_path = std::path::Path::new("devices.json");
+    if state.devices_path != devices_path && devices_path.exists() {
+        let mut d_records = load_devices_json(devices_path);
+        if let Some(rec) = d_records.iter_mut().find(|r| r.id == id) {
+            rec.sync_excluded = excluded;
+            let _ = save_devices_json(devices_path, &d_records);
         }
     }
 
@@ -1578,6 +1681,7 @@ struct StartSyncPayload {
     imax_fps: Option<u32>,
     imax_smoothing: Option<f32>,
     imax_saturation_boost: Option<f32>,
+    imax_color_depth: Option<u8>,
     imax_color_mode: Option<ImaxColorMode>,
 }
 
@@ -1635,6 +1739,9 @@ async fn start_sync(
         if let Some(sb) = body.imax_saturation_boost {
             s.imax_saturation_boost = sb.clamp(1.0, 2.0);
         }
+        if let Some(cd) = body.imax_color_depth {
+            s.imax_color_depth = cd.clamp(1, 4);
+        }
         if let Some(cm) = body.imax_color_mode {
             s.imax_color_mode = cm;
         }
@@ -1664,6 +1771,7 @@ async fn get_sync_status(State(state): State<AppState>) -> Json<SyncStatus> {
         settings.imax_fps = rt.fps;
         settings.imax_smoothing = rt.smoothing;
         settings.imax_saturation_boost = rt.saturation_boost;
+        settings.imax_color_depth = rt.color_depth.clamp(1, 4);
         settings.imax_color_mode = rt.color_mode;
     }
     Json(SyncStatus {
@@ -1694,6 +1802,7 @@ struct UpdateSyncSettingsPayload {
     imax_fps: Option<u32>,
     imax_smoothing: Option<f32>,
     imax_saturation_boost: Option<f32>,
+    imax_color_depth: Option<u8>,
     imax_color_mode: Option<ImaxColorMode>,
 }
 
@@ -1765,6 +1874,9 @@ async fn update_sync_settings(
     }
     if let Some(sb) = body.imax_saturation_boost {
         s.imax_saturation_boost = sb.clamp(1.0, 2.0);
+    }
+    if let Some(cd) = body.imax_color_depth {
+        s.imax_color_depth = cd.clamp(1, 4);
     }
     if let Some(cm) = body.imax_color_mode {
         s.imax_color_mode = cm;
@@ -1904,8 +2016,9 @@ mod tests {
         assert!(!html_str.contains("YouTube Ambient"), "YouTube Ambient must be removed");
         assert!(html_str.contains("uWaveGain"), "Vertex shader must include uWaveGain");
         assert!(html_str.contains("uMeshFrequency"), "Vertex shader must include uMeshFrequency");
-        assert!(html_str.contains("uFlowVelocity"), "Vertex shader must include uFlowVelocity");
-        assert!(html_str.contains("uSwirlTurbulence"), "Vertex shader must include uSwirlTurbulence");
+        assert!(html_str.contains("uWaterPhase"), "Vertex shader must include uWaterPhase");
+        assert!(html_str.contains("uSoundLevel"), "Vertex shader must include uSoundLevel");
+        assert!(html_str.contains("uWooferExcursion"), "Vertex shader must include uWooferExcursion");
         assert!(html_str.contains("uMasterLuminance"), "Shader must include uMasterLuminance");
         assert!(html_str.contains("uStemGeometryBias"), "Vertex shader must include uStemGeometryBias");
         assert!(html_str.contains("uColorTertiary"), "Fragment shader must include 3-stop uColorTertiary");
@@ -2061,6 +2174,46 @@ mod tests {
         assert_eq!(json_val["success"], true);
         assert_eq!(json_val["id"], "test_bulb_01");
         assert_eq!(json_val["sync_excluded"], false);
+
+        let _ = std::fs::remove_file("devices_test.json");
+    }
+
+    #[tokio::test]
+    async fn test_imax_mode_sync_exclusion_filtering() {
+        let state = test_app_state();
+        let mut app = build_router(state.clone());
+
+        // Bulb 1 is active, Bulb 2 is excluded
+        state.fleet.set_sync_excluded("test_bulb_01", false).await;
+        state.fleet.set_sync_excluded("test_bulb_02", true).await;
+
+        assert!(!state.fleet.is_sync_excluded("test_bulb_01").await);
+        assert!(state.fleet.is_sync_excluded("test_bulb_02").await);
+
+        let color = BulbColor::from_rgb(255, 0, 128);
+
+        // Attempting to sync excluded bulb individually must return false and bypass packet transmission
+        let bypassed = !state.fleet.sync_bulb_imax_frame("test_bulb_02", color, 750, 500, false).await;
+        assert!(bypassed, "Excluded bulb must be bypassed during individual IMAX sync");
+
+        // Broadcast IMAX frame must execute without errors while bypassing excluded bulbs
+        state.fleet.broadcast_imax_frame(color, 800, 500, false).await;
+
+        // Toggle bulb 2 back into sync via API
+        let response = app
+            .call(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/bulbs/test_bulb_02/sync")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&serde_json::json!({ "excluded": false })).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!state.fleet.is_sync_excluded("test_bulb_02").await);
 
         let _ = std::fs::remove_file("devices_test.json");
     }

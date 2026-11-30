@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>IOT-Bulb Sync — Studio UI System Showcase</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="stylesheet" href="studio_styles.css">
+  <style>
+    body {
+      background: #060709;
+      color: #F8FAFC;
+      margin: 0;
+      padding: 30px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
+    }
+    #consoleRoot {
+      width: 100%;
+      max-width: 1360px;
+    }
+  </style>
+</head>
+<body>
+  <div id="consoleRoot"></div>
+
+  <script src="studio_ui_system.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const consoleApp = new StudioConsole('#consoleRoot', {
+        onNoiseGateChange: (val) => {
+          console.log('[Studio Console] Noise Gate changed:', val);
+        },
+        onSensitivityChange: (val) => {
+          console.log('[Studio Console] Sensitivity changed:', val);
+        },
+        onBrightnessChange: (val) => {
+          console.log('[Studio Console] Brightness changed:', val);
+        },
+        onColorTempChange: (val) => {
+          console.log('[Studio Console] Color Temp changed:', val);
+        },
+        onModeChange: (mode) => {
+          console.log('[Studio Console] Mode changed:', mode);
+        },
+        onColorChange: (color) => {
+          console.log('[Studio Console] Color changed:', color.hex);
+        }
+      });
+
+      window.consoleApp = consoleApp;
+    });
+  </script>
+</body>
+</html>
