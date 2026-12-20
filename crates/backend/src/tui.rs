@@ -110,6 +110,7 @@ pub async fn run_tui(state: AppState) -> anyhow::Result<()> {
         agc_gain: 1.0,
         effective_color_frequency: 0.70,
         effective_color_interval_ms: 160,
+        estimated_bpm: 120.0,
     };
 
     let mut flash_notice: Option<(String, Instant)> = None;
@@ -937,6 +938,7 @@ mod tests {
             agc_gain: 1.0,
             effective_color_frequency: 0.70,
             effective_color_interval_ms: 160,
+            estimated_bpm: 120.0,
         };
         let pairing = PairingState::default();
 

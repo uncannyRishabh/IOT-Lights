@@ -2610,6 +2610,10 @@
         <span class="telemetry-val cyan" id="studioLatencyReadout">-- ms</span>
       </div>
       <div class="telemetry-cell">
+        <span class="telemetry-label">Tempo</span>
+        <span class="telemetry-val cyan" id="studioBpmReadout">120 BPM</span>
+      </div>
+      <div class="telemetry-cell">
         <span class="telemetry-label">Wave Engine</span>
         <span class="telemetry-val" id="studioFpsReadout">60 FPS</span>
       </div>
@@ -6040,7 +6044,10 @@ if (typeof module !== 'undefined' && module.exports) {
       active_hue: 35,
       active_brightness: 500,
       active_rgb: [245, 158, 11],
-      agc_gain: 1.0
+      agc_gain: 1.0,
+      effective_color_frequency: 0.70,
+      effective_color_interval_ms: 160,
+      estimated_bpm: 120.0
     };
 
     // Damped Harmonic Oscillator Spring Solver
@@ -6067,19 +6074,47 @@ if (typeof module !== 'undefined' && module.exports) {
       }
     }
 
-    const kickSpring = new SpringValue(0, 140, 18, 1);
-    const instSpring = new SpringValue(0.1, 130, 16, 1);
-    const vocalSpring = new SpringValue(0.05, 120, 16, 1);
-    const cameraFovSpring = new SpringValue(60, 140, 20, 1);
+    // Asymmetric Fast-Attack / Musical-Release Smooth Follower (zero jitter!)
+    class SmoothEnvelope {
+      constructor(initial = 0, attackSec = 0.055, releaseSec = 0.24) {
+        this.value = initial;
+        this.target = initial;
+        this.attackSec = attackSec;
+        this.releaseSec = releaseSec;
+      }
+      step(dt) {
+        const safeDt = Math.min(dt, 0.05);
+        const tau = this.target > this.value ? this.attackSec : this.releaseSec;
+        const alpha = 1.0 - Math.exp(-safeDt / Math.max(0.005, tau));
+        this.value += (this.target - this.value) * alpha;
+        return this.value;
+      }
+    }
 
-    // Parameter-Driven & "Water on a Woofer" Synthpop Standing-Wave Springs
-    const meshFreqSpring = new SpringValue(0.075, 130, 20, 1);
-    const waveGainSpring = new SpringValue(0.95, 150, 18, 1);
-    const flowVelSpring = new SpringValue(1.05, 140, 16, 1);
-    const wooferBeatSpring = new SpringValue(0.0, 135, 19, 1); // Silky synthpop woofer excursion
-    const masterLumSpring = new SpringValue(1.0, 160, 16, 1);
-    const stemBiasSpring = new SpringValue(0.0, 150, 18, 1);
-    let colorLerpRate = 8.0;
+    const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // Critically-Damped Springs & Smooth Envelopes for Reactive yet Silky Motion
+    const kickSpring = new SpringValue(0, 120, 20, 1);
+    const snareSpring = new SpringValue(0, 110, 19, 1);
+    const beatSwellSpring = new SpringValue(0, 95, 18, 1);
+    const constellationLiftSpring = new SpringValue(0, 80, 17, 1);
+    const instEnvelope = new SmoothEnvelope(0.1, 0.06, 0.26);
+    const vocalEnvelope = new SmoothEnvelope(0.05, 0.07, 0.30);
+    const loudnessEnvelope = new SmoothEnvelope(0.14, 0.065, 0.28);
+    const bpmSpring = new SpringValue(120, 32, 12, 1);
+    const cameraFovSpring = new SpringValue(58, 95, 18, 1);
+
+    // Parameter-Driven Wave Layer Springs
+    const meshFreqSpring = new SpringValue(0.08, 90, 18, 1);
+    const waveGainSpring = new SpringValue(1.0, 100, 18, 1);
+    const flowVelSpring = new SpringValue(1.0, 85, 17, 1);
+    const masterLumSpring = new SpringValue(1.0, 110, 19, 1);
+    const stemBiasSpring = new SpringValue(0.0, 95, 18, 1);
+    let colorLerpRate = 6.5;
+
+    // Client-side fallback beat interval tracker (reinforces backend BPM if needed)
+    let lastClientKickTime = 0;
+    let clientEstimatedBpm = 120.0;
 
     // Track actual bulb colors so the visualizer always matches the physical bulbs
     const fleetBulbColors = new Map(); // bulbId -> THREE.Color
@@ -6176,15 +6211,15 @@ if (typeof module !== 'undefined' && module.exports) {
 
     function updateMeshConstraints() {
       const sens = Math.max(0.20, Math.min(3.00, syncSettings.sensitivity || 1.0));
-      meshFreqSpring.target = 0.068 + ((sens - 0.20) / 2.80) * 0.048;
-      waveGainSpring.target = 0.72 + ((sens - 0.20) / 2.80) * 0.68;
+      meshFreqSpring.target = 0.064 + ((sens - 0.20) / 2.80) * 0.044;
+      waveGainSpring.target = 0.72 + ((sens - 0.20) / 2.80) * 0.72;
 
       const spd = Math.max(0.10, Math.min(1.00, syncSettings.transition_speed || 0.65));
-      flowVelSpring.target = 0.65 + ((spd - 0.10) / 0.90) * 1.10;
-      colorLerpRate = 3.0 + ((spd - 0.10) / 0.90) * 15.0;
+      flowVelSpring.target = 0.62 + ((spd - 0.10) / 0.90) * 0.96;
+      colorLerpRate = 2.8 + ((spd - 0.10) / 0.90) * 11.0;
 
       const bright = Math.max(0.01, Math.min(1.00, syncSettings.master_brightness || 1.0));
-      masterLumSpring.target = 0.15 + ((bright - 0.01) / 0.99) * 0.85;
+      masterLumSpring.target = 0.18 + ((bright - 0.01) / 0.99) * 0.82;
 
       if (syncSettings.focus_mode === 'VocalsOnly') {
         stemBiasSpring.target = -1.0;
@@ -6196,7 +6231,9 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     // =========================================================================
-    // 100% GPU-DRIVEN THREE.JS "WATER ON A WOOFER" SHADER VISUALIZER
+    // PROCEDURAL TERRAIN WAVES & PARTICLE CONSTELLATIONS VISUALIZER (THREE.JS)
+    // Multi-layer undulating waves + constellations driven smoothly by Beat,
+    // Loudness, BPM, and all live studio tracking parameters.
     // =========================================================================
     const canvas = document.getElementById('threeCanvas');
     const renderer = new THREE.WebGLRenderer({
@@ -6208,116 +6245,212 @@ if (typeof module !== 'undefined' && module.exports) {
     const isMobile = window.innerWidth < 768;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setClearColor(0x08090C, 1.0);
+    renderer.setClearColor(0x050811, 1.0);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-    camera.position.set(0, -18, 14);
-    camera.rotation.x = 0.95;
+    scene.fog = new THREE.FogExp2(0x050811, 0.0135);
 
-    // 1. GPU Terrain ShaderMaterial ("Water on a Woofer": Sound Level drives fluid motion, Beats drive peaks/troughs!)
-    const segs = isMobile ? 64 : 112;
-    const terrainGeo = new THREE.PlaneGeometry(96, 96, segs, segs);
+    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const orbitTarget = new THREE.Vector3(0, 2.5, 0);
+    const orbitState = {
+      yaw: 0.0,
+      pitch: 0.353,
+      distance: 44.8,
+      targetYaw: 0.0,
+      targetPitch: 0.353,
+      targetDistance: 44.8
+    };
+    function applyCameraOrbit() {
+      const cosP = Math.cos(orbitState.pitch);
+      camera.position.set(
+        orbitTarget.x + orbitState.distance * cosP * Math.sin(orbitState.yaw),
+        orbitTarget.y + orbitState.distance * Math.sin(orbitState.pitch),
+        orbitTarget.z + orbitState.distance * cosP * Math.cos(orbitState.yaw)
+      );
+      camera.lookAt(orbitTarget);
+    }
+    applyCameraOrbit();
+
+    // Smooth Damped Orbit Controls + Click-to-Fullscreen
+    let isPointerDown = false;
+    let pointerStartX = 0;
+    let pointerStartY = 0;
+    let pointerLastX = 0;
+    let pointerLastY = 0;
+    let didDragOrbit = false;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      isPointerDown = true;
+      didDragOrbit = false;
+      pointerStartX = e.clientX;
+      pointerStartY = e.clientY;
+      pointerLastX = e.clientX;
+      pointerLastY = e.clientY;
+    }, { passive: true });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!isPointerDown) return;
+      const totalMoved = Math.hypot(e.clientX - pointerStartX, e.clientY - pointerStartY);
+      if (totalMoved > 5) didDragOrbit = true;
+      const dx = e.clientX - pointerLastX;
+      const dy = e.clientY - pointerLastY;
+      pointerLastX = e.clientX;
+      pointerLastY = e.clientY;
+      orbitState.targetYaw -= dx * 0.005;
+      orbitState.targetPitch = Math.max(0.08, Math.min(Math.PI / 2 - 0.05, orbitState.targetPitch + dy * 0.005));
+    }, { passive: true });
+
+    window.addEventListener('pointerup', () => {
+      isPointerDown = false;
+    }, { passive: true });
+
+    canvas.addEventListener('wheel', (e) => {
+      if (!document.body.classList.contains('visualizer-only')) return;
+      orbitState.targetDistance = Math.max(20, Math.min(72, orbitState.targetDistance + e.deltaY * 0.025));
+    }, { passive: true });
+
+    canvas.addEventListener('click', () => {
+      if (didDragOrbit) return;
+      const isFs = document.body.classList.contains('visualizer-only') || !!document.fullscreenElement;
+      toggleVisualizerOnly(!isFs);
+    });
+
+    // 1. Multi-Layer Undulating Procedural Terrain Mesh (100% GPU Vertex Shader)
+    const terrainSize = 140;
+    const segs = isMobile ? 72 : 110;
+    const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, segs, segs);
+    terrainGeo.rotateX(-Math.PI / 2);
+
+    const echoSegs = isMobile ? 40 : 56;
+    const echoGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, echoSegs, echoSegs);
+    echoGeo.rotateX(-Math.PI / 2);
 
     const terrainUniforms = {
-      uWaterPhase: { value: 0.0 },        // Pre-integrated on CPU from Sound Level (zero phase jumps!)
-      uBeatRipplePhase: { value: 0.0 },   // Pre-integrated outward radial wave phase from Beats
-      uSoundLevel: { value: 0.12 },       // Smoothed Sound Level (RMS + energy)
-      uWooferExcursion: { value: 0.08 },  // Beat-driven vertical peak/trough cone excursion
-      uInstrument: { value: 0.1 },
+      uWaterPhase: { value: 0.0 },        // Wave Layer 1 X-phase (Loudness + BPM)
+      uPhase1B: { value: 0.0 },           // Wave Layer 1 Z-phase (Loudness + BPM)
+      uPhase2: { value: 0.0 },            // Wave Layer 2 diagonal harmonic phase (Stems + BPM)
+      uPhase3: { value: 0.0 },            // Wave Layer 3 radial beat ripple phase (Beat + BPM)
+      uSoundLevel: { value: 0.14 },       // Smoothed loudness (dB above gate + overall energy)
+      uWooferExcursion: { value: 0.08 },  // Damped bass/snare/kick beat excursion
+      uInstrument: { value: 0.10 },
       uVocal: { value: 0.05 },
       uKickImpulse: { value: 0.0 },
+      uSnareImpulse: { value: 0.0 },
       uShockRadius: { value: 0.0 },
       uShockIntensity: { value: 0.0 },
-      uMeshFrequency: { value: 0.13 },
+      uMeshFrequency: { value: 0.08 },
       uWaveGain: { value: 1.0 },
       uMasterLuminance: { value: 1.0 },
       uStemGeometryBias: { value: 0.0 },
-      uColorPrimary: { value: new THREE.Color(0x00F0FF) },
+      uColorLow: { value: new THREE.Color(0x0a2540) },
+      uColorPrimary: { value: new THREE.Color(0x00f2fe) },
       uColorSecondary: { value: new THREE.Color(0x6366F1) },
-      uColorTertiary: { value: new THREE.Color(0xF43F5E) },
-      uAmbientBoost: { value: 0.0 }
+      uColorTertiary: { value: new THREE.Color(0x7cf9ff) },
+      uAmbientBoost: { value: 0.0 },
+      uIsEcho: { value: 0.0 }
     };
 
     const terrainVertexShader = `
       uniform float uWaterPhase;
-      uniform float uBeatRipplePhase;
+      uniform float uPhase1B;
+      uniform float uPhase2;
+      uniform float uPhase3;
       uniform float uSoundLevel;
       uniform float uWooferExcursion;
       uniform float uInstrument;
       uniform float uVocal;
       uniform float uKickImpulse;
+      uniform float uSnareImpulse;
       uniform float uShockRadius;
       uniform float uShockIntensity;
       uniform float uMeshFrequency;
       uniform float uWaveGain;
       uniform float uMasterLuminance;
       uniform float uStemGeometryBias;
+      uniform float uIsEcho;
 
       varying float vElevation;
       varying float vDist;
 
       void main() {
         vec3 pos = position;
-        float r2 = dot(pos.xy, pos.xy);
-        float dist = sqrt(r2);
-        vDist = dist;
+        float x = pos.x;
+        float z = pos.z;
+        float r2 = x * x + z * z;
+        vDist = sqrt(r2);
 
-        // C-infinity smooth radial distance: derivative at (0,0) is strictly 0.0 for ALL phases,
-        // mathematically eliminating the pointed cone / pyramid tip at the center!
-        float smoothDist = sqrt(r2 + 12.25) - 3.5;
+        // C-infinity smooth radial distance prevents any pointed cone artifact at center
+        float smoothDist = sqrt(r2 + 6.25) - 2.5;
+        float kScale = clamp(uMeshFrequency / 0.08, 0.78, 1.38);
 
-        // 1. CONTINUOUS SYNTHPOP GROOVING TERRAIN (wavy, flowing analog horizon swells)
-        float kx = pos.x * 0.095;
-        float ky = pos.y * 0.095;
-        float rollingHills = sin(kx + uWaterPhase * 0.85) * cos(ky + uWaterPhase * 0.70) * 1.85
-                           + sin((kx - ky) * 0.65 - uWaterPhase * 0.55) * 1.05
-                           + cos(kx * 0.52 + ky * 0.75 + uWaterPhase * 0.45) * (0.55 + uVocal * 0.85);
+        // Phase lag on secondary echo wireframe layer for genuine 3D multi-layer parallax
+        float lag1 = uIsEcho * 0.95;
+        float lag2 = uIsEcho * 0.70;
+        float lag3 = uIsEcho * 1.15;
 
-        float terrainGrooveAmp = (0.65 + uSoundLevel * 0.95 + uInstrument * 0.55) * uWaveGain;
-        float baseTerrainZ = rollingHills * terrainGrooveAmp;
+        // WAVE LAYER 1: Macro Undulating Ocean (Loudness + BPM + Sensitivity)
+        float k1 = 0.08 * kScale;
+        float amp1 = 3.2 * (0.68 + uSoundLevel * 0.78) * uWaveGain;
+        float wave1 = sin(x * k1 + (uWaterPhase - lag1)) * cos(z * k1 + (uPhase1B - lag1 * 0.8)) * amp1;
 
-        // 2. SUBTLE SYNTHPOP BEAT RIPPLES & FLOWING TROUGHS (peaks move smoothly with the beat)
-        float rippleWave = cos(smoothDist * 0.34 - uBeatRipplePhase * 1.15);
-        // Gentle wave shaping: silky rounded crests and smooth flowing troughs
-        float shapedRipple = rippleWave - 0.18 * (1.0 - rippleWave * rippleWave);
-        float rippleEnvelope = exp(-r2 * 0.0012);
-        float beatAmp = (0.42 + uWooferExcursion * 1.15 + uInstrument * 0.85 + uKickImpulse * 0.80) * uWaveGain;
-        float wooferRippleZ = shapedRipple * beatAmp * rippleEnvelope;
+        // WAVE LAYER 2: Diagonal Groove & Stem Harmonics (Instruments / Vocals / Snare / Focus Mode)
+        float k2 = 0.04 * (0.90 + kScale * 0.10);
+        float instOrVocal = mix(uInstrument * 0.65 + uVocal * 0.35, uVocal, clamp(-uStemGeometryBias, 0.0, 1.0));
+        instOrVocal = mix(instOrVocal, uInstrument, clamp(uStemGeometryBias, 0.0, 1.0));
+        float amp2 = 2.4 * (0.65 + instOrVocal * 0.88 + uSnareImpulse * 0.42) * uWaveGain;
+        float vocalCross = sin(x * 0.052 - z * 0.048 + (uPhase2 - lag2) * 0.75) * (0.28 + uVocal * 1.12);
+        float wave2 = sin((x + z) * k2 - (uPhase2 - lag2)) * amp2 + vocalCross;
 
-        // 3. TRAVELING BEAT WAVE PACKET on kick hits (soft, wide Gaussian-windowed synthpop ripple)
-        float shockZ = 0.0;
-        if (uShockRadius > 0.01) {
+        // WAVE LAYER 3: Concentric Radial Beat & Kick Ripple (Beat / Kick / Bass / BPM)
+        float k3 = 0.12 * (0.92 + kScale * 0.08);
+        float amp3 = 1.1 * (0.58 + uWooferExcursion * 1.32 + uKickImpulse * 0.92) * uWaveGain;
+        float wave3 = cos(smoothDist * k3 - (uPhase3 - lag3)) * amp3;
+
+        // Traveling smooth Gaussian beat packet on kick transients
+        float shockY = 0.0;
+        if (uShockRadius > 0.01 && uIsEcho < 0.5) {
           float dR = smoothDist - uShockRadius;
-          float packetEnv = exp(-(dR * dR) * 0.035);
-          shockZ = cos(dR * 0.42) * packetEnv * uShockIntensity * 0.90;
+          float env = exp(-(dR * dR) * 0.024);
+          shockY = cos(dR * 0.38) * env * uShockIntensity * 1.35;
         }
 
-        float z = (baseTerrainZ + wooferRippleZ + shockZ) * (0.55 + uMasterLuminance * 0.48);
+        float combined = (wave1 + wave2 + wave3 + shockY) * (0.56 + uMasterLuminance * 0.44);
+        if (uIsEcho > 0.5) {
+          combined = combined * 0.78 - 2.6 + (uSoundLevel * 0.85 + uVocal * 0.75);
+        }
 
-        pos.z += z;
-        vElevation = z;
+        pos.y += combined;
+        vElevation = combined;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
     `;
 
     const terrainFragmentShader = `
+      uniform vec3 uColorLow;
       uniform vec3 uColorPrimary;
       uniform vec3 uColorSecondary;
       uniform vec3 uColorTertiary;
+      uniform float uSoundLevel;
       uniform float uAmbientBoost;
       uniform float uMasterLuminance;
+      uniform float uIsEcho;
       varying float vElevation;
       varying float vDist;
 
       void main() {
-        float t = clamp((vElevation + 4.2) / 8.4, 0.0, 1.0);
-        vec3 col = t < 0.5
-          ? mix(uColorSecondary, uColorPrimary, t * 2.0)
-          : mix(uColorPrimary, uColorTertiary, (t - 0.5) * 2.0);
-        float edgeFade = 1.0 - smoothstep(38.0, 56.0, vDist);
-        float alpha = (0.38 + t * 0.40 + uAmbientBoost * 0.22) * (0.45 + uMasterLuminance * 0.55) * edgeFade;
-        gl_FragColor = vec4(col, alpha);
+        float t = clamp((vElevation + 6.5) / 13.0, 0.0, 1.0);
+        vec3 baseCol = (uIsEcho > 0.5)
+          ? mix(uColorLow, uColorSecondary, t)
+          : (t < 0.55
+              ? mix(uColorLow, uColorPrimary, t / 0.55)
+              : mix(uColorPrimary, uColorTertiary, (t - 0.55) / 0.45));
+
+        float edgeFade = 1.0 - smoothstep(46.0, 70.0, vDist);
+        float baseAlpha = (uIsEcho > 0.5)
+          ? (0.12 + t * 0.16 + uSoundLevel * 0.08)
+          : (0.36 + t * 0.38 + uSoundLevel * 0.16 + uAmbientBoost * 0.18);
+        float alpha = baseAlpha * (0.45 + uMasterLuminance * 0.55) * edgeFade;
+        gl_FragColor = vec4(baseCol, alpha);
       }
     `;
 
@@ -6332,94 +6465,92 @@ if (typeof module !== 'undefined' && module.exports) {
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
     scene.add(terrainMesh);
 
-    // 2. GPU Circular Soft-Orb Particle System (100% Vertex Shader drift + Fragment Shader circular SDF!)
-    const particleCount = isMobile ? 700 : 1800;
-    const particleGeo = new THREE.BufferGeometry();
-    const pOrigins = new Float32Array(particleCount * 3);
-    const pVelocities = new Float32Array(particleCount * 3);
-    const pScales = new Float32Array(particleCount);
-
-    for (let i = 0; i < particleCount; i++) {
-      pOrigins[i * 3]     = (Math.random() - 0.5) * 84.0;
-      pOrigins[i * 3 + 1] = (Math.random() - 0.5) * 84.0;
-      pOrigins[i * 3 + 2] = Math.random() * 26.0 - 2.0;
-
-      pVelocities[i * 3]     = (Math.random() - 0.5) * 0.7;
-      pVelocities[i * 3 + 1] = (Math.random() - 0.5) * 0.7;
-      pVelocities[i * 3 + 2] = Math.random() * 1.1 + 0.35;
-
-      pScales[i] = Math.random() * 0.75 + 0.45;
-    }
-
-    particleGeo.setAttribute('position', new THREE.BufferAttribute(pOrigins, 3));
-    particleGeo.setAttribute('aVelocity', new THREE.BufferAttribute(pVelocities, 3));
-    particleGeo.setAttribute('aScale', new THREE.BufferAttribute(pScales, 1));
-
-    const particleUniforms = {
-      uTime: { value: 0.0 },
-      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2.0) },
-      uColorPrimary: { value: new THREE.Color(0x00F0FF) },
-      uColorSecondary: { value: new THREE.Color(0xF59E0B) },
-      uEnergy: { value: 0.15 },
-      uMasterLuminance: { value: 1.0 }
-    };
-
-    const particleVertexShader = `
-      attribute vec3 aVelocity;
-      attribute float aScale;
-      uniform float uTime;
-      uniform float uPixelRatio;
-      uniform float uEnergy;
-      uniform float uMasterLuminance;
-      varying float vAlpha;
-      varying float vColorMix;
-
-      void main() {
-        vec3 pos = position;
-        float speed = uTime * (1.0 + uEnergy * 0.45);
-        pos.x = mod(pos.x + aVelocity.x * speed + 42.0, 84.0) - 42.0;
-        pos.y = mod(pos.y + aVelocity.y * speed + 42.0, 84.0) - 42.0;
-        pos.z = mod(pos.z + aVelocity.z * speed + 2.0, 26.0) - 2.0;
-
-        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-        gl_Position = projectionMatrix * mvPosition;
-
-        float dist = -mvPosition.z;
-        gl_PointSize = clamp((18.0 * aScale * uPixelRatio * (1.0 + uEnergy * 0.5) * (0.45 + uMasterLuminance * 0.55)) / max(dist, 1.0), 2.0, 22.0);
-        vAlpha = smoothstep(26.0, 14.0, pos.z) * smoothstep(-2.0, 2.5, pos.z) * (0.45 + uMasterLuminance * 0.55);
-        vColorMix = aScale;
-      }
-    `;
-
-    // Fragment shader renders a smooth anti-aliased CIRCLE (never a square!)
-    const particleFragmentShader = `
-      uniform vec3 uColorPrimary;
-      uniform vec3 uColorSecondary;
-      varying float vAlpha;
-      varying float vColorMix;
-
-      void main() {
-        vec2 uv = gl_PointCoord - vec2(0.5);
-        float d = length(uv);
-        if (d > 0.5) discard;
-
-        // Soft circular core + radial halo
-        float circle = smoothstep(0.5, 0.10, d);
-        vec3 col = mix(uColorPrimary, uColorSecondary, vColorMix);
-        gl_FragColor = vec4(col, circle * vAlpha * 0.85);
-      }
-    `;
-
-    const particleMat = new THREE.ShaderMaterial({
-      uniforms: particleUniforms,
-      vertexShader: particleVertexShader,
-      fragmentShader: particleFragmentShader,
+    const echoUniforms = THREE.UniformsUtils.clone(terrainUniforms);
+    echoUniforms.uIsEcho.value = 1.0;
+    const echoMat = new THREE.ShaderMaterial({
+      uniforms: echoUniforms,
+      vertexShader: terrainVertexShader,
+      fragmentShader: terrainFragmentShader,
+      wireframe: true,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending
     });
-    const particleSystem = new THREE.Points(particleGeo, particleMat);
-    scene.add(particleSystem);
+    const echoTerrainMesh = new THREE.Mesh(echoGeo, echoMat);
+    scene.add(echoTerrainMesh);
+
+    // 2. Floating Particle Constellations (Above the Waves, Reacting Smoothly to BPM, Loudness & Beats)
+    function createSoftOrbTexture() {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+      grad.addColorStop(0.32, 'rgba(200, 248, 255, 0.85)');
+      grad.addColorStop(0.68, 'rgba(120, 225, 255, 0.28)');
+      grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    const particleCount = isMobile ? 85 : 140;
+    const baseMaxDistance = 12.0;
+    const particlesData = [];
+    const particlePositions = new Float32Array(particleCount * 3);
+
+    for (let i = 0; i < particleCount; i++) {
+      const x = (Math.random() - 0.5) * 90;
+      const y = Math.random() * 19 + 6;
+      const z = (Math.random() - 0.5) * 90;
+
+      particlePositions[i * 3] = x;
+      particlePositions[i * 3 + 1] = y;
+      particlePositions[i * 3 + 2] = z;
+
+      particlesData.push({
+        vx: (Math.random() - 0.5) * 0.036,
+        vy: (Math.random() - 0.5) * 0.018,
+        vz: (Math.random() - 0.5) * 0.036,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+
+    const particleGeo = new THREE.BufferGeometry();
+    particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+
+    const particleMat = new THREE.PointsMaterial({
+      color: 0xa5f3fc,
+      map: createSoftOrbTexture(),
+      size: 0.95,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const pointCloud = new THREE.Points(particleGeo, particleMat);
+    scene.add(pointCloud);
+
+    const maxLineSegments = (particleCount * (particleCount - 1)) / 2;
+    const linePositions = new Float32Array(maxLineSegments * 6);
+    const lineColors = new Float32Array(maxLineSegments * 6);
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+    lineGeo.setAttribute('color', new THREE.BufferAttribute(lineColors, 3));
+
+    const lineMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const constellationLines = new THREE.LineSegments(lineGeo, lineMat);
+    scene.add(constellationLines);
 
     window.addEventListener('resize', () => {
       const w = Math.max(1, window.innerWidth || 1);
@@ -6427,30 +6558,30 @@ if (typeof module !== 'undefined' && module.exports) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      particleUniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2.0);
-    });
-
-    // Clicking visualizer opens / restores full-screen immersion
-    canvas.addEventListener('click', () => {
-      const isFs = document.body.classList.contains('visualizer-only') || !!document.fullscreenElement;
-      toggleVisualizerOnly(!isFs);
     });
 
     let shockwaveRadius = 0.0;
     let shockwaveIntensity = 0.0;
-    let waterPhase = 0.0;
-    let beatRipplePhase = 0.0;
-    let smoothedSoundLevel = 0.12;
+    let phase1A = 0.0;
+    let phase1B = 0.0;
+    let phase2 = 0.0;
+    let phase3 = 0.0;
     let lastRenderTime = performance.now();
     let frameCount = 0;
     let lastFpsTime = performance.now();
     const clock = new THREE.Clock();
-    const currentPrimaryColor = new THREE.Color(0x00F0FF);
-    const targetPrimaryColor = new THREE.Color(0x00F0FF);
-    const currentSecondaryColor = new THREE.Color(0x6366F1);
-    const targetSecondaryColor = new THREE.Color(0x6366F1);
-    const currentTertiaryColor = new THREE.Color(0xF43F5E);
-    const targetTertiaryColor = new THREE.Color(0xF43F5E);
+
+    const currentLowColor = new THREE.Color(0x0a2540);
+    const targetLowColor = new THREE.Color(0x0a2540);
+    const currentPrimaryColor = new THREE.Color(0x00f2fe);
+    const targetPrimaryColor = new THREE.Color(0x00f2fe);
+    const currentSecondaryColor = new THREE.Color(0x38bdf8);
+    const targetSecondaryColor = new THREE.Color(0x38bdf8);
+    const currentTertiaryColor = new THREE.Color(0x7cf9ff);
+    const targetTertiaryColor = new THREE.Color(0x7cf9ff);
+    const constellationGlowColor = new THREE.Color(0xa5f3fc);
+    const idleLowColor = new THREE.Color(0x0a2540);
+    const tmpHsl = { h: 0, s: 0, l: 0 };
 
     let lastMeasuredFps = 60;
     function render3D() {
@@ -6475,7 +6606,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
         const elapsed = clock.getElapsedTime();
 
-        // 1. Smoothly track Sound Level (RMS dB above gate + overall_energy) -> drives fluid wave movement speed
+        // 1. Track Loudness (dB above gate + overall_energy + AGC normalization), BPM & Stems
         const gateFloor = Number.isFinite(syncSettings.noise_gate_db) ? syncSettings.noise_gate_db : -45.0;
         const currentDb = Number.isFinite(telemetry.current_db) ? telemetry.current_db : -60.0;
         const overallEnergy = Number.isFinite(telemetry.overall_energy) ? telemetry.overall_energy : 0.0;
@@ -6483,30 +6614,37 @@ if (typeof module !== 'undefined' && module.exports) {
         const snareIntensity = Number.isFinite(telemetry.snare_intensity) ? telemetry.snare_intensity : 0.0;
         const instIntensity = Number.isFinite(telemetry.instrument_intensity) ? telemetry.instrument_intensity : 0.0;
         const vocalIntensity = Number.isFinite(telemetry.vocal_intensity) ? telemetry.vocal_intensity : 0.0;
+        const agcGain = Number.isFinite(telemetry.agc_gain) ? telemetry.agc_gain : 1.0;
 
         const dbAboveGate = (isSyncing && telemetry.gate_open)
-          ? Math.max(0, Math.min(1, (currentDb - gateFloor) / 32.0))
+          ? Math.max(0, Math.min(1, (currentDb - gateFloor) / 30.0))
           : 0.0;
-        const targetSoundLevel = isSyncing
-          ? Math.max(0.08, Math.min(1.0, dbAboveGate * 0.55 + overallEnergy * 0.45))
+        const agcFactor = Math.min(1.18, 0.85 + Math.log10(Math.max(1.0, agcGain)) * 0.25);
+
+        loudnessEnvelope.target = isSyncing
+          ? Math.max(0.08, Math.min(1.0, (dbAboveGate * 0.56 + overallEnergy * 0.44) * agcFactor))
           : 0.14;
-        smoothedSoundLevel += (targetSoundLevel - smoothedSoundLevel) * (1.0 - Math.exp(-6.5 * dt));
+        instEnvelope.target = isSyncing ? Math.min(1.0, instIntensity * 0.92) : 0.12;
+        vocalEnvelope.target = isSyncing ? Math.min(1.0, vocalIntensity * 0.95) : 0.08;
+        beatSwellSpring.target = isSyncing
+          ? Math.min(1.0, bassIntensity * 0.65 + snareIntensity * 0.35)
+          : 0.06;
 
-        // Integrate waterPhase incrementally from Sound Level (wavy synthpop glide)
-        waterPhase += dt * (0.45 + smoothedSoundLevel * 1.75) * (0.65 + flowVelSpring.value * 0.35);
+        // Smooth BPM tracking (backend Choreographer BPM or client fallback)
+        const incomingBpm = (isSyncing && telemetry.gate_open && Number.isFinite(telemetry.estimated_bpm) && telemetry.estimated_bpm > 40)
+          ? telemetry.estimated_bpm
+          : (isSyncing ? clientEstimatedBpm : 108.0);
+        bpmSpring.target = Math.max(60, Math.min(185, incomingBpm));
 
-        // 2. Subtle Beat-Driven "Water on a Woofer" Excursion (wavy synthpop swell on kicks, bass & snares)
-        const beatTransient = isSyncing
-          ? Math.min(0.95, bassIntensity * 0.58 + snareIntensity * 0.35)
-          : 0.08;
-        wooferBeatSpring.target = beatTransient;
-        instSpring.target = isSyncing ? instIntensity * 0.85 : 0.12;
-        vocalSpring.target = isSyncing ? vocalIntensity * 0.85 : 0.08;
-
+        // Advance all envelopes and critically-damped springs
+        const smoothLoudness = loudnessEnvelope.step(dt);
+        const smoothInst = instEnvelope.step(dt);
+        const smoothVocal = vocalEnvelope.step(dt);
         kickSpring.step(dt);
-        wooferBeatSpring.step(dt);
-        instSpring.step(dt);
-        vocalSpring.step(dt);
+        snareSpring.step(dt);
+        beatSwellSpring.step(dt);
+        constellationLiftSpring.step(dt);
+        const smoothBpm = bpmSpring.step(dt);
         cameraFovSpring.step(dt);
         meshFreqSpring.step(dt);
         waveGainSpring.step(dt);
@@ -6514,13 +6652,21 @@ if (typeof module !== 'undefined' && module.exports) {
         masterLumSpring.step(dt);
         stemBiasSpring.step(dt);
 
-        // Advance radial woofer ripple phase smoothly on beats
-        beatRipplePhase += dt * (0.85 + Math.max(0, wooferBeatSpring.value) * 2.1 + kickSpring.value * 0.9);
+        // 2. Monotonic CPU Phase Integration (guarantees 100% jump-free wave speeds!)
+        const motionScale = prefersReducedMotion ? 0.28 : 1.0;
+        const bpmFactor = Math.max(0.55, Math.min(1.65, smoothBpm / 120.0));
+        const speedMix = (0.72 + smoothLoudness * 0.68) * (0.65 + flowVelSpring.value * 0.35) * motionScale;
+        const beatMix = Math.max(0, beatSwellSpring.value) * 0.72 + Math.max(0, kickSpring.value) * 0.45;
 
-        // 3. Match Visualizer Colors directly to the Bulb Colors!
+        phase1A += dt * 1.10 * bpmFactor * speedMix;
+        phase1B += dt * 0.80 * bpmFactor * speedMix;
+        phase2  += dt * 0.60 * bpmFactor * (0.75 + smoothInst * 0.55 + smoothVocal * 0.35) * (0.70 + flowVelSpring.value * 0.30) * motionScale;
+        phase3  += dt * 1.40 * bpmFactor * (0.78 + beatMix) * motionScale;
+
+        // 3. Smooth Color Targets (Matching User Snippet Idle Look -> Live Bulb/Palette Colors)
         const stops = getActivePaletteStops();
         if (isSyncing || telemetry.imax_cli_active) {
-          const [r, g, b] = Array.isArray(telemetry.active_rgb) ? telemetry.active_rgb : [0, 240, 255];
+          const [r, g, b] = Array.isArray(telemetry.active_rgb) ? telemetry.active_rgb : [0, 242, 254];
           const rgbSum = (r || 0) + (g || 0) + (b || 0);
           if (rgbSum > 15) {
             const rgbKey = `${r},${g},${b}`;
@@ -6532,11 +6678,9 @@ if (typeof module !== 'undefined' && module.exports) {
               lastSyncedRgbKey = rgbKey;
             }
           } else {
-            // Keep last visible bulb color instead of going pitch black when gate is closed
             targetPrimaryColor.copy(recentSyncedColors[0]);
           }
 
-          // Secondary & Tertiary harmonize with the live bulb color + recent bulb transitions
           const dr = recentSyncedColors[1].r - targetPrimaryColor.r;
           const dg = recentSyncedColors[1].g - targetPrimaryColor.g;
           const db = recentSyncedColors[1].b - targetPrimaryColor.b;
@@ -6546,8 +6690,9 @@ if (typeof module !== 'undefined' && module.exports) {
           } else {
             makeHarmonicShades(targetPrimaryColor, targetSecondaryColor, targetTertiaryColor);
           }
+          targetPrimaryColor.getHSL(tmpHsl);
+          targetLowColor.setHSL((tmpHsl.h + 0.92) % 1.0, Math.min(1.0, tmpHsl.s * 0.88), 0.13);
         } else if (hasManualBulbColors) {
-          // Use the actual colors of the bulbs in the fleet!
           const activeCols = [];
           if (currentFleetBulbs.length > 0) {
             for (const b of currentFleetBulbs) {
@@ -6572,59 +6717,153 @@ if (typeof module !== 'undefined' && module.exports) {
             targetSecondaryColor.copy(activeCols[1]);
             targetTertiaryColor.copy(activeCols[2]);
           }
+          targetPrimaryColor.getHSL(tmpHsl);
+          targetLowColor.setHSL((tmpHsl.h + 0.92) % 1.0, Math.min(1.0, tmpHsl.s * 0.85), 0.13);
         } else {
-          // Idle fallback before any sync/color command: cycle active palette stops smoothly
-          const cyclePos = (elapsed * 0.12) % stops.length;
+          // Idle: Classic #0a2540 -> #00f2fe ocean gradient gently tinted by active palette
+          const cyclePos = (elapsed * 0.08) % stops.length;
           const idx0 = Math.floor(cyclePos);
           const idx1 = (idx0 + 1) % stops.length;
           const frac = cyclePos - idx0;
-          const col0 = samplePaletteStop(stops, idx0);
-          const col1 = samplePaletteStop(stops, idx1);
-          targetPrimaryColor.copy(col0).lerp(col1, frac);
+          const palCol = samplePaletteStop(stops, idx0).lerp(samplePaletteStop(stops, idx1), frac);
+          targetPrimaryColor.setHex(0x00f2fe).lerp(palCol, 0.35);
           targetSecondaryColor.copy(samplePaletteStop(stops, idx0 + 1));
-          targetTertiaryColor.copy(samplePaletteStop(stops, idx0 + 2));
+          targetTertiaryColor.setHex(0xa5f3fc).lerp(targetPrimaryColor, 0.45);
+          targetLowColor.copy(idleLowColor);
         }
 
-        const lerpFactor = 1.0 - Math.exp(-colorLerpRate * dt);
+        // Color Change Frequency parameter also gently tunes color transition smoothness
+        const freqSetting = Number.isFinite(syncSettings.color_frequency) ? syncSettings.color_frequency : 0.7;
+        const effectiveColorRate = colorLerpRate * (0.65 + freqSetting * 0.55);
+        const lerpFactor = 1.0 - Math.exp(-effectiveColorRate * dt);
+        currentLowColor.lerp(targetLowColor, lerpFactor);
         currentPrimaryColor.lerp(targetPrimaryColor, lerpFactor);
         currentSecondaryColor.lerp(targetSecondaryColor, lerpFactor);
         currentTertiaryColor.lerp(targetTertiaryColor, lerpFactor);
 
-        if (shockwaveRadius > 0.0) {
-          shockwaveRadius += 20.0 * dt;
-          shockwaveIntensity *= Math.pow(0.14, dt);
-          if (shockwaveIntensity < 0.03) shockwaveRadius = 0.0;
-        }
+        // Smooth camera orbit damping + subtle beat FOV breath
+        const camDamp = 1.0 - Math.exp(-10.0 * dt);
+        orbitState.yaw += (orbitState.targetYaw - orbitState.yaw) * camDamp;
+        orbitState.pitch += (orbitState.targetPitch - orbitState.pitch) * camDamp;
+        orbitState.distance += (orbitState.targetDistance - orbitState.distance) * camDamp;
+        applyCameraOrbit();
 
-        if (Math.abs(camera.fov - cameraFovSpring.value) > 0.01) {
+        if (!prefersReducedMotion && Math.abs(camera.fov - cameraFovSpring.value) > 0.01) {
           camera.fov = cameraFovSpring.value;
           camera.updateProjectionMatrix();
         }
 
-        // Update GPU Uniforms only (0 CPU vertex loops!)
-        terrainUniforms.uWaterPhase.value = waterPhase;
-        terrainUniforms.uBeatRipplePhase.value = beatRipplePhase;
-        terrainUniforms.uSoundLevel.value = smoothedSoundLevel;
-        terrainUniforms.uWooferExcursion.value = Math.max(0, wooferBeatSpring.value);
-        terrainUniforms.uInstrument.value = instSpring.value;
-        terrainUniforms.uVocal.value = vocalSpring.value;
-        terrainUniforms.uKickImpulse.value = kickSpring.value;
-        terrainUniforms.uShockRadius.value = shockwaveRadius;
-        terrainUniforms.uShockIntensity.value = shockwaveIntensity;
-        terrainUniforms.uMeshFrequency.value = meshFreqSpring.value;
-        terrainUniforms.uWaveGain.value = waveGainSpring.value;
-        terrainUniforms.uMasterLuminance.value = masterLumSpring.value;
-        terrainUniforms.uStemGeometryBias.value = stemBiasSpring.value;
-        terrainUniforms.uColorPrimary.value.copy(currentPrimaryColor);
-        terrainUniforms.uColorSecondary.value.copy(currentSecondaryColor);
-        terrainUniforms.uColorTertiary.value.copy(currentTertiaryColor);
-        terrainUniforms.uAmbientBoost.value = (syncSettings.ambience_mode === 'LightMode') ? 1.0 : 0.0;
+        if (shockwaveRadius > 0.0) {
+          shockwaveRadius += (22.0 + bpmFactor * 8.0) * dt;
+          shockwaveIntensity *= Math.pow(0.16, dt);
+          if (shockwaveIntensity < 0.025 || shockwaveRadius > 90.0) shockwaveRadius = 0.0;
+        }
 
-        particleUniforms.uTime.value = elapsed;
-        particleUniforms.uColorPrimary.value.copy(currentPrimaryColor);
-        particleUniforms.uColorSecondary.value.copy(currentSecondaryColor);
-        particleUniforms.uEnergy.value = smoothedSoundLevel;
-        particleUniforms.uMasterLuminance.value = masterLumSpring.value;
+        // 4. Push Smoothed Uniforms to Both Terrain Wave Layers (0 CPU vertex loops!)
+        const syncUniformBlock = (u) => {
+          u.uWaterPhase.value = phase1A;
+          u.uPhase1B.value = phase1B;
+          u.uPhase2.value = phase2;
+          u.uPhase3.value = phase3;
+          u.uSoundLevel.value = smoothLoudness;
+          u.uWooferExcursion.value = Math.max(0, beatSwellSpring.value);
+          u.uInstrument.value = smoothInst;
+          u.uVocal.value = smoothVocal;
+          u.uKickImpulse.value = Math.max(0, kickSpring.value);
+          u.uSnareImpulse.value = Math.max(0, snareSpring.value);
+          u.uShockRadius.value = shockwaveRadius;
+          u.uShockIntensity.value = shockwaveIntensity;
+          u.uMeshFrequency.value = meshFreqSpring.value;
+          u.uWaveGain.value = waveGainSpring.value;
+          u.uMasterLuminance.value = masterLumSpring.value;
+          u.uStemGeometryBias.value = stemBiasSpring.value;
+          u.uColorLow.value.copy(currentLowColor);
+          u.uColorPrimary.value.copy(currentPrimaryColor);
+          u.uColorSecondary.value.copy(currentSecondaryColor);
+          u.uColorTertiary.value.copy(currentTertiaryColor);
+          u.uAmbientBoost.value = (syncSettings.ambience_mode === 'LightMode') ? 1.0 : 0.0;
+        };
+        syncUniformBlock(terrainUniforms);
+        syncUniformBlock(echoUniforms);
+
+        // 5. Update Floating Particle Constellations (Smooth Drift + Dynamic Constellation Web)
+        const driftScale = (0.48 + 0.52 * bpmFactor + 0.88 * smoothLoudness) * (0.65 + flowVelSpring.value * 0.35) * motionScale * (dt * 60.0);
+        const liftBoost = Math.max(0, constellationLiftSpring.value) * 0.04 * motionScale;
+        const maxDist = baseMaxDistance + smoothLoudness * 1.9 + smoothVocal * 1.2;
+        const maxDistSq = maxDist * maxDist;
+
+        constellationGlowColor.setHex(0xffffff).lerp(currentPrimaryColor, 0.55);
+        particleMat.color.copy(constellationGlowColor);
+        particleMat.size = (0.86 + smoothLoudness * 0.32 + Math.max(0, kickSpring.value) * 0.24) * (0.7 + masterLumSpring.value * 0.3);
+        particleMat.opacity = Math.min(0.98, (0.68 + smoothLoudness * 0.26) * (0.45 + masterLumSpring.value * 0.55));
+        lineMat.opacity = Math.min(0.72, (0.30 + smoothLoudness * 0.24 + Math.max(0, beatSwellSpring.value) * 0.14) * (0.45 + masterLumSpring.value * 0.55));
+
+        const cR = 0.25 + currentPrimaryColor.r * 0.75;
+        const cG = 0.25 + currentPrimaryColor.g * 0.75;
+        const cB = 0.35 + currentPrimaryColor.b * 0.65;
+        const sR = 0.20 + currentSecondaryColor.r * 0.80;
+        const sG = 0.20 + currentSecondaryColor.g * 0.80;
+        const sB = 0.30 + currentSecondaryColor.b * 0.70;
+
+        let vertexIdx = 0;
+        let colorIdx = 0;
+
+        for (let i = 0; i < particleCount; i++) {
+          const d = particlesData[i];
+          const i3 = i * 3;
+          particlePositions[i3]     += d.vx * driftScale;
+          particlePositions[i3 + 1] += d.vy * driftScale + Math.sin(elapsed * 0.8 + d.phase) * 0.004 * motionScale + liftBoost;
+          particlePositions[i3 + 2] += d.vz * driftScale;
+
+          if (particlePositions[i3] > 46) { particlePositions[i3] = 46; d.vx *= -1; }
+          else if (particlePositions[i3] < -46) { particlePositions[i3] = -46; d.vx *= -1; }
+          if (particlePositions[i3 + 1] > 27) { particlePositions[i3 + 1] = 27; d.vy = -Math.abs(d.vy); }
+          else if (particlePositions[i3 + 1] < 5.5) { particlePositions[i3 + 1] = 5.5; d.vy = Math.abs(d.vy); }
+          if (particlePositions[i3 + 2] > 46) { particlePositions[i3 + 2] = 46; d.vz *= -1; }
+          else if (particlePositions[i3 + 2] < -46) { particlePositions[i3 + 2] = -46; d.vz *= -1; }
+
+          const ax = particlePositions[i3];
+          const ay = particlePositions[i3 + 1];
+          const az = particlePositions[i3 + 2];
+
+          for (let j = i + 1; j < particleCount; j++) {
+            const j3 = j * 3;
+            const bx = particlePositions[j3];
+            const by = particlePositions[j3 + 1];
+            const bz = particlePositions[j3 + 2];
+            const dx = ax - bx;
+            const dy = ay - by;
+            const dz = az - bz;
+            const distSq = dx * dx + dy * dy + dz * dz;
+
+            if (distSq < maxDistSq) {
+              const alpha = 1.0 - Math.sqrt(distSq) / maxDist;
+              const mixT = (i % 3 === 0) ? 0.55 : 0.15;
+              const lr = (cR * (1 - mixT) + sR * mixT) * alpha;
+              const lg = (cG * (1 - mixT) + sG * mixT) * alpha;
+              const lb = (cB * (1 - mixT) + sB * mixT) * alpha;
+
+              linePositions[vertexIdx++] = ax;
+              linePositions[vertexIdx++] = ay;
+              linePositions[vertexIdx++] = az;
+              linePositions[vertexIdx++] = bx;
+              linePositions[vertexIdx++] = by;
+              linePositions[vertexIdx++] = bz;
+
+              lineColors[colorIdx++] = lr;
+              lineColors[colorIdx++] = lg;
+              lineColors[colorIdx++] = lb;
+              lineColors[colorIdx++] = lr;
+              lineColors[colorIdx++] = lg;
+              lineColors[colorIdx++] = lb;
+            }
+          }
+        }
+
+        lineGeo.setDrawRange(0, vertexIdx / 3);
+        lineGeo.attributes.position.needsUpdate = true;
+        lineGeo.attributes.color.needsUpdate = true;
+        particleGeo.attributes.position.needsUpdate = true;
 
         renderer.render(scene, camera);
       } catch (err) {
@@ -6644,8 +6883,8 @@ if (typeof module !== 'undefined' && module.exports) {
       getMetrics: () => ({
         fps: lastMeasuredFps,
         frameTimeMs: 0.5,
-        drawCalls: 2,
-        triangles: segs * segs * 2,
+        drawCalls: 4,
+        triangles: segs * segs * 2 + echoSegs * echoSegs * 2,
         activeFixtures: currentFleetBulbs.length,
         droppedFrames: 0,
         isWebGL: true,
@@ -6855,11 +7094,43 @@ if (typeof module !== 'undefined' && module.exports) {
           }
 
           if (data.is_kick) {
-            kickSpring.impulse(0.85);
+            const kickPower = 0.65 + (data.bass_intensity || 0.5) * 0.45;
+            kickSpring.impulse(kickPower * 0.9);
+            beatSwellSpring.impulse(kickPower * 0.5);
+            constellationLiftSpring.impulse(0.28);
             shockwaveRadius = 1.0;
-            shockwaveIntensity = 0.85;
-            cameraFovSpring.value = 61.2;
-            cameraFovSpring.target = 60.0;
+            shockwaveIntensity = Math.min(1.1, 0.55 + (data.bass_intensity || 0.4) * 0.5);
+            if (!prefersReducedMotion) {
+              cameraFovSpring.impulse(2.2);
+            }
+
+            // Client fallback BPM estimator
+            const nowKick = performance.now();
+            if (lastClientKickTime > 0) {
+              const kickDt = (nowKick - lastClientKickTime) / 1000;
+              if (kickDt >= 0.25 && kickDt <= 1.60) {
+                let rawBpm = 60.0 / kickDt;
+                while (rawBpm < 72.0) rawBpm *= 2.0;
+                while (rawBpm > 172.0) rawBpm *= 0.5;
+                clientEstimatedBpm = clientEstimatedBpm * 0.8 + rawBpm * 0.2;
+              }
+            }
+            lastClientKickTime = nowKick;
+          }
+          if (data.is_snare) {
+            snareSpring.impulse(0.45 + (data.snare_intensity || 0.3) * 0.45);
+            constellationLiftSpring.impulse(0.18);
+          }
+          if (data.is_vocal_onset) {
+            constellationLiftSpring.impulse(0.24);
+          }
+
+          const bpmEl = document.getElementById('studioBpmReadout');
+          if (bpmEl) {
+            const liveBpm = Number.isFinite(data.estimated_bpm) && data.estimated_bpm > 40
+              ? data.estimated_bpm
+              : clientEstimatedBpm;
+            bpmEl.innerText = data.gate_open ? `${Math.round(liveBpm)} BPM` : '-- BPM';
           }
 
           // Update Locked-Geometry Footer Status Bar (INSTRUMENT & VOCAL)
@@ -7159,10 +7430,12 @@ if (typeof module !== 'undefined' && module.exports) {
         btn.classList.toggle('active', btn.getAttribute('onclick').includes(mode));
       });
       if (mode === 'LightMode') {
-        renderer.setClearColor(0x141824, 1.0);
+        renderer.setClearColor(0x0e1526, 1.0);
+        if (scene.fog) scene.fog.color.setHex(0x0e1526);
         terrainUniforms.uAmbientBoost.value = 1.0;
       } else {
-        renderer.setClearColor(0x08090C, 1.0);
+        renderer.setClearColor(0x050811, 1.0);
+        if (scene.fog) scene.fog.color.setHex(0x050811);
         terrainUniforms.uAmbientBoost.value = 0.0;
       }
       await updateSettingsOnServer({ ambience_mode: mode });

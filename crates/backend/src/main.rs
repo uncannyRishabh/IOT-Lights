@@ -279,6 +279,8 @@ pub struct WsTelemetry {
     pub effective_color_frequency: f32,
     #[serde(default = "default_effective_interval")]
     pub effective_color_interval_ms: u32,
+    #[serde(default = "default_estimated_bpm")]
+    pub estimated_bpm: f32,
 }
 
 fn default_effective_freq() -> f32 {
@@ -287,6 +289,10 @@ fn default_effective_freq() -> f32 {
 
 fn default_effective_interval() -> u32 {
     160
+}
+
+fn default_estimated_bpm() -> f32 {
+    120.0
 }
 
 /// Runtime state written by CLI `iot-bulb-sync imax` so Web UI knows when CLI IMAX is active.
@@ -1148,6 +1154,7 @@ async fn beat_sync_background_worker(state: AppState) {
                 agc_gain: 1.0,
                 effective_color_frequency: 0.70,
                 effective_color_interval_ms: 160,
+                estimated_bpm: 120.0,
             };
             let _ = state.ws_tx.send(telemetry);
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1225,6 +1232,7 @@ async fn beat_sync_background_worker(state: AppState) {
                         agc_gain: 1.0,
                         effective_color_frequency: 0.70,
                         effective_color_interval_ms: 83,
+                        estimated_bpm: 120.0,
                     };
                     let _ = state.ws_tx.send(telemetry);
                     // Broadcast IMAX frame across non-excluded bulbs individually based on flags
@@ -1364,6 +1372,7 @@ async fn beat_sync_background_worker(state: AppState) {
                         agc_gain: detector.current_gain(),
                         effective_color_frequency: choreographer.effective_color_frequency(),
                         effective_color_interval_ms: choreographer.effective_color_interval_ms(),
+                        estimated_bpm: choreographer.estimated_bpm(),
                     };
 
                     let _ = state.ws_tx.send(telemetry);
@@ -2022,6 +2031,10 @@ mod tests {
         assert!(html_str.contains("uMasterLuminance"), "Shader must include uMasterLuminance");
         assert!(html_str.contains("uStemGeometryBias"), "Vertex shader must include uStemGeometryBias");
         assert!(html_str.contains("uColorTertiary"), "Fragment shader must include 3-stop uColorTertiary");
+        assert!(html_str.contains("uPhase2"), "Vertex shader must include uPhase2 wave layer");
+        assert!(html_str.contains("uPhase3"), "Vertex shader must include uPhase3 wave layer");
+        assert!(html_str.contains("constellationLines"), "Dashboard must render particle constellations");
+        assert!(html_str.contains("studioBpmReadout"), "Dashboard must display tracked BPM");
         assert!(html_str.contains("saveConfigJsonBtn"), "Dashboard must include Save bulbs.json button");
         assert!(html_str.contains("PALETTE_STOPS"), "Dashboard must define canonical PALETTE_STOPS");
     }

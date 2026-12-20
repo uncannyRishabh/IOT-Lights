@@ -27,7 +27,7 @@
   "master_brightness": 0.75,
   "transition_mode": "Gradual",
   "invert_auto_gradual": true,
-  "transition_speed": 0.99,
+  "transition_speed": 1.0,
   "color_frequency": 0.95,
   "auto_normalize": true,
   "noise_gate_db": -45.0,

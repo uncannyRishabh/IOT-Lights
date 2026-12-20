@@ -91,6 +91,9 @@ pub struct Choreographer {
     pub smoothed_ioi_sec: f32,
     pub last_rhythm_onset: Instant,
     pub onset_history: VecDeque<Instant>,
+    pub last_bpm_beat: Instant,
+    pub bpm_intervals: VecDeque<f32>,
+    pub smoothed_bpm: f32,
     pub quiet_frames: u32,
     pub rest_sent: bool,
 }
@@ -134,6 +137,9 @@ impl Choreographer {
             smoothed_ioi_sec: 0.50, // Default 120 BPM quarter-note period
             last_rhythm_onset: now,
             onset_history: VecDeque::with_capacity(16),
+            last_bpm_beat: now,
+            bpm_intervals: VecDeque::with_capacity(8),
+            smoothed_bpm: 120.0,
             quiet_frames: 0,
             rest_sent: false,
         }
@@ -178,6 +184,10 @@ impl Choreographer {
 
     pub fn effective_color_interval_ms(&self) -> u32 {
         self.min_beat_interval.as_millis() as u32
+    }
+
+    pub fn estimated_bpm(&self) -> f32 {
+        self.smoothed_bpm
     }
 
     pub fn set_palette(&mut self, palette: ColorPalette) {
@@ -302,6 +312,30 @@ impl Choreographer {
             self.smoothed_ioi_sec = (self.smoothed_ioi_sec * 1.02).min(0.95);
         }
         self.onset_history.retain(|&t| now.duration_since(t).as_secs_f32() <= 2.5);
+
+        // 1b. Octave-folded, median-filtered BPM tracker on kick (or fallback snare) beats
+        let since_bpm_beat = now.duration_since(self.last_bpm_beat).as_secs_f32();
+        let is_bpm_beat = event.is_kick || (event.is_snare && since_bpm_beat > 0.85);
+        if is_bpm_beat && since_bpm_beat >= 0.22 {
+            self.last_bpm_beat = now;
+            if (0.25..=1.60).contains(&since_bpm_beat) {
+                let mut raw_bpm = 60.0 / since_bpm_beat;
+                while raw_bpm < 72.0 {
+                    raw_bpm *= 2.0;
+                }
+                while raw_bpm > 172.0 {
+                    raw_bpm *= 0.5;
+                }
+                self.bpm_intervals.push_back(raw_bpm);
+                if self.bpm_intervals.len() > 8 {
+                    self.bpm_intervals.pop_front();
+                }
+                let mut sorted: Vec<f32> = self.bpm_intervals.iter().copied().collect();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let median_bpm = sorted[sorted.len() / 2];
+                self.smoothed_bpm = (0.82 * self.smoothed_bpm + 0.18 * median_bpm).clamp(60.0, 185.0);
+            }
+        }
 
         // Compute rhythm-driven Auto Color Change Frequency from IOI tempo + onset cadence
         // (Does NOT peg to 80% on steady instrument loudness!)
@@ -680,6 +714,42 @@ mod tests {
         assert_ne!(
             dark_h, light_h,
             "LightMode must warm-shift cool blues away from pure neon"
+        );
+    }
+
+    #[test]
+    fn bpm_tracker_smoothly_tracks_beat_tempo() {
+        let mut ch = Choreographer::new(20, ColorPalette::Cyberpunk);
+        let kick = BeatEvent {
+            is_kick: true,
+            is_snare: false,
+            is_vocal_onset: false,
+            bass_intensity: 0.9,
+            snare_intensity: 0.1,
+            instrument_intensity: 0.85,
+            vocal_intensity: 0.0,
+            overall_energy: 0.85,
+            spectral_flux: 250.0,
+            current_db: -12.0,
+            gate_open: true,
+            instrument_presence: InstrumentPresence {
+                has_instruments: true,
+                instrument_score: 0.85,
+            },
+        };
+
+        // Feed ~150 BPM kick intervals (400ms apart)
+        for _ in 0..10 {
+            ch.last_command_time = Instant::now() - Duration::from_millis(60);
+            ch.last_bpm_beat = Instant::now() - Duration::from_millis(400);
+            ch.handle_event(&kick);
+        }
+
+        let bpm = ch.estimated_bpm();
+        assert!(
+            (138.0..=156.0).contains(&bpm),
+            "Expected smoothed BPM near 150 after 400ms kicks, got {}",
+            bpm
         );
     }
 }
